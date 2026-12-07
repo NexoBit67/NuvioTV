@@ -907,6 +907,7 @@ class PlayerRuntimeController(
     }
 
     fun onCleared() {
+        AiSubtitleSession.stop()
         playerSession.close()
         stopServerPlayback()
         cancelStreamFallback()

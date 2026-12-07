@@ -112,8 +112,10 @@ internal fun SubtitleSelectionOverlay(
     onDisableSubtitles: () -> Unit,
     onEvent: (PlayerEvent) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onAiTranslateRequested: ((AiSubtitleSource, Boolean) -> Unit)? = null
 ) {
+    val aiContext = androidx.compose.ui.platform.LocalContext.current
     val noneLabel = stringResource(R.string.subtitle_none)
     val unknownLabel = stringResource(R.string.subtitle_language_unknown)
     val builtInLabel = stringResource(R.string.subtitle_built_in)
@@ -586,7 +588,19 @@ internal fun SubtitleSelectionOverlay(
                         onOptionLongPressed = { optionId ->
                             activeOptionFocusId = optionId
                             activeRail = OverlayFocusRail.OPTION
-                            if (optionId == selectedOptionId) {
+                            // AI subtitle translation hook
+                            val aiSource = subtitleOptions.firstOrNull { it.id == optionId }?.let { option ->
+                                option.addonSubtitle?.let { AiSubtitleSource.Addon(it) }
+                                    ?: option.internalTrackIndex?.let { index ->
+                                        sessionInternalTracks.firstOrNull { it.index == index }
+                                            ?.let { AiSubtitleSource.Internal(it) }
+                                    }
+                            }
+                            if (onAiTranslateRequested != null && aiSource != null &&
+                                com.nuvio.tv.core.player.ai.AiSubtitlePreferences.current(aiContext).enabled
+                            ) {
+                                onAiTranslateRequested(aiSource, optionId == selectedOptionId)
+                            } else if (optionId == selectedOptionId) {
                                 selectedOptionId = null
                                 revealStyleRail = false
                                 onDisableSubtitles()

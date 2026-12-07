@@ -1,0 +1,177 @@
+package com.nuvio.tv.core.player.ai
+
+import android.content.Context
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.security.MessageDigest
+
+/** One source subtitle cue. */
+data class AiSourceCue(val startMs: Long, val endMs: Long, val text: String) {
+    val key: String get() = "$startMs:$endMs"
+}
+
+@Serializable
+private data class AiCacheFile(
+    val version: Int = 1,
+    val target: String,
+    val model: String,
+    val translations: Map<String, String> = emptyMap(),
+)
+
+/**
+ * Device-local translation cache (`files/ai_subtitle_cache`). Keyed by subtitle identity + target
+ * language + model; values map cue timing keys to translated text, so partial runs resume at no cost.
+ * Bounded LRU by file count and total size.
+ */
+class AiSubtitleCache(private val directory: File) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    constructor(context: Context) : this(File(context.applicationContext.filesDir, DIR_NAME))
+
+    fun cacheKey(sourceIdentity: String, targetLanguage: String, modelId: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$sourceIdentity|$targetLanguage|$modelId".toByteArray(Charsets.UTF_8))
+        return digest.take(16).joinToString("") { "%02x".format(it) }
+    }
+
+    @Synchronized
+    fun load(key: String): MutableMap<String, String> {
+        val file = File(directory, "$key.json")
+        if (!file.exists()) return mutableMapOf()
+        return runCatching {
+            file.setLastModified(System.currentTimeMillis())
+            json.decodeFromString(AiCacheFile.serializer(), file.readText(Charsets.UTF_8))
+                .translations.toMutableMap()
+        }.getOrElse { mutableMapOf() }
+    }
+
+    @Synchronized
+    fun save(key: String, target: String, model: String, translations: Map<String, String>) {
+        if (translations.isEmpty()) return
+        directory.mkdirs()
+        val file = File(directory, "$key.json")
+        val tmp = File(directory, "$key.json.tmp")
+        tmp.writeText(
+            json.encodeToString(AiCacheFile.serializer(), AiCacheFile(1, target, model, translations)),
+            Charsets.UTF_8
+        )
+        if (!tmp.renameTo(file)) {
+            file.delete()
+            tmp.renameTo(file)
+        }
+        trim()
+    }
+
+    @Synchronized
+    fun clear(): Int {
+        val files = directory.listFiles().orEmpty()
+        files.forEach { it.delete() }
+        return files.size
+    }
+
+    @Synchronized
+    fun sizeBytes(): Long = directory.listFiles().orEmpty().sumOf { it.length() }
+
+    private fun trim() {
+        val files = directory.listFiles { f -> f.name.endsWith(".json") }.orEmpty()
+            .sortedByDescending { it.lastModified() }
+        var total = 0L
+        files.forEachIndexed { index, file ->
+            total += file.length()
+            if (index >= MAX_FILES || total > MAX_BYTES) file.delete()
+        }
+    }
+
+    companion object {
+        const val DIR_NAME = "ai_subtitle_cache"
+        const val MAX_FILES = 30
+        const val MAX_BYTES = 8L * 1024 * 1024
+    }
+}
+
+/** Pure batch-ordering logic shared by full and windowed modes. */
+object AiBatchPlanner {
+    const val FIRST_BATCH_SIZE = 14
+    const val BATCH_SIZE = 42
+    const val CONTEXT_LINES = 3
+    const val LOOKBACK_MS = 2_000L
+    const val WINDOW_MS = 3 * 60_000L
+
+    data class Batch(val indices: List<Int>, val contextIndices: List<Int>)
+
+    /**
+     * Orders untranslated cues starting at the playhead: a small first batch so subtitles appear fast,
+     * then larger batches forward. In FULL mode the cues before the playhead follow at the end.
+     * In WINDOWED mode only cues within [windowMs] ahead of the playhead are planned.
+     */
+    fun plan(
+        cues: List<AiSourceCue>,
+        isDone: (Int) -> Boolean,
+        positionMs: Long,
+        mode: AiTranslationMode,
+        windowMs: Long = WINDOW_MS,
+    ): List<Batch> {
+        if (cues.isEmpty()) return emptyList()
+        val startIndex = cues.indexOfFirst { it.endMs >= positionMs - LOOKBACK_MS }.let { if (it < 0) cues.size else it }
+        val forward = (startIndex until cues.size).filter { i ->
+            mode == AiTranslationMode.FULL || cues[i].startMs <= positionMs + windowMs
+        }
+        val backward = if (mode == AiTranslationMode.FULL) (0 until startIndex).toList() else emptyList()
+        val ordered = (forward + backward).filterNot(isDone).filter { cues[it].text.isNotBlank() }
+        if (ordered.isEmpty()) return emptyList()
+
+        val batches = mutableListOf<Batch>()
+        var cursor = 0
+        var first = true
+        while (cursor < ordered.size) {
+            val size = if (first) FIRST_BATCH_SIZE else BATCH_SIZE
+            val chunk = mutableListOf<Int>()
+            // Keep each batch contiguous so the model sees consecutive dialogue.
+            while (cursor < ordered.size && chunk.size < size) {
+                val next = ordered[cursor]
+                if (chunk.isNotEmpty() && next != chunk.last() + 1) break
+                chunk += next
+                cursor++
+            }
+            val firstIndex = chunk.first()
+            val context = ((firstIndex - CONTEXT_LINES).coerceAtLeast(0) until firstIndex).toList()
+            batches += Batch(chunk, context)
+            first = false
+        }
+        return batches
+    }
+
+    /** Builds an SRT document, using translated text where available. */
+    fun buildSrt(
+        cues: List<AiSourceCue>,
+        translated: Map<String, String>,
+        includeUntranslated: Boolean = false,
+        transform: (String) -> String = { it },
+    ): String {
+        val sb = StringBuilder()
+        var n = 1
+        for (cue in cues) {
+            val text = translated[cue.key] ?: if (includeUntranslated) cue.text else null
+            if (text.isNullOrBlank()) continue
+            sb.append(n++).append('\n')
+                .append(srtTime(cue.startMs)).append(" --> ").append(srtTime(cue.endMs)).append('\n')
+                .append(transform(text).trim()).append("\n\n")
+        }
+        return sb.toString()
+    }
+
+    fun srtTime(ms: Long): String {
+        val v = ms.coerceAtLeast(0)
+        return "%02d:%02d:%02d,%03d".format(v / 3_600_000, v / 60_000 % 60, v / 1_000 % 60, v % 1_000)
+    }
+
+    /** Strips ASS override tags / basic HTML so the model receives plain dialogue. */
+    fun cleanCueText(raw: String): String = raw
+        .replace(Regex("\\{\\\\[^}]*\\}"), "")
+        .replace(Regex("</?(i|b|u|font)[^>]*>", RegexOption.IGNORE_CASE), "")
+        .replace("\\N", "\n").replace("\\n", "\n")
+        .replace("\r", "")
+        .lines().joinToString("\n") { it.trim() }
+        .trim()
+}

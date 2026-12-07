@@ -262,6 +262,7 @@ internal fun PlayerRuntimeController.rememberInternalSubtitleSelection(trackInde
 }
 
 internal fun PlayerRuntimeController.disableSubtitles() {
+    AiSubtitleSession.stop()
     resetSubtitleAutoSyncState()
     logSwitchTrace(
         stage = "disable-subtitles",

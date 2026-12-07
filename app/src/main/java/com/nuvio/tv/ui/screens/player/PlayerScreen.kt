@@ -226,6 +226,7 @@ fun PlayerScreen(
     val partyCanUse by viewModel.party.canUse.collectAsState()
     val partyProfile by viewModel.party.profile.collectAsState()
     var partyNotice by remember { mutableStateOf<PartyNotice?>(null) }
+    var pendingAiSubtitleRequest by remember { mutableStateOf<Pair<AiSubtitleSource, Boolean>?>(null) }
     LaunchedEffect(Unit) {
         viewModel.party.notices.collectLatest { next ->
             partyNotice = next
@@ -2155,11 +2156,35 @@ fun PlayerScreen(
             onDisableSubtitles = { viewModel.onEvent(PlayerEvent.OnDisableSubtitles) },
             onEvent = { viewModel.onEvent(it) },
             onDismiss = { viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay) },
+            onAiTranslateRequested = { source, isSelected ->
+                pendingAiSubtitleRequest = source to isSelected
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(2.6f)
                 .then(playerControlsDim)
         )
+
+        AiSubtitleStatusPill(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 24.dp, end = 24.dp)
+                .zIndex(2.5f)
+        )
+
+        pendingAiSubtitleRequest?.let { (source, isSelected) ->
+            AiSubtitleTranslationDialog(
+                source = source,
+                isSelected = isSelected,
+                analyze = { viewModel.controller.analyzeAiSubtitleTranslation(it) },
+                onConfirm = { plan ->
+                    viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay)
+                    viewModel.controller.startAiSubtitleTranslation(plan)
+                },
+                onDisableSubtitles = { viewModel.onEvent(PlayerEvent.OnDisableSubtitles) },
+                onDismiss = { pendingAiSubtitleRequest = null },
+            )
+        }
 
         PlayerOverlayScaffold(
             visible = uiState.showSubtitleTimingDialog &&
