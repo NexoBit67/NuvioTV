@@ -1,5 +1,14 @@
 package com.nuvio.tv.core.player.ai
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.util.Locale
 import kotlin.math.ceil
 
@@ -41,20 +50,115 @@ data class AiTargetLanguage(val code: String, val englishName: String, val nativ
 
 object AiSubtitleModels {
     val presets: List<AiModelPreset> = listOf(
-        AiModelPreset(AiProvider.GEMINI, "gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", 0.10, 0.40),
-        AiModelPreset(AiProvider.GEMINI, "gemini-2.5-flash", "Gemini 2.5 Flash", 0.30, 2.50),
-        AiModelPreset(AiProvider.GEMINI, "gemini-2.5-pro", "Gemini 2.5 Pro", 1.25, 10.0),
-        AiModelPreset(AiProvider.OPENAI, "gpt-4.1-nano", "GPT-4.1 nano", 0.10, 0.40),
-        AiModelPreset(AiProvider.OPENAI, "gpt-4o-mini", "GPT-4o mini", 0.15, 0.60),
-        AiModelPreset(AiProvider.OPENAI, "gpt-4.1-mini", "GPT-4.1 mini", 0.40, 1.60),
-        AiModelPreset(AiProvider.OPENAI, "gpt-4.1", "GPT-4.1", 2.0, 8.0),
-        AiModelPreset(AiProvider.ANTHROPIC, "claude-3-5-haiku-latest", "Claude 3.5 Haiku", 0.80, 4.0),
-        AiModelPreset(AiProvider.ANTHROPIC, "claude-sonnet-4-0", "Claude Sonnet 4", 3.0, 15.0),
-        AiModelPreset(AiProvider.OPENROUTER, "google/gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", 0.10, 0.40),
-        AiModelPreset(AiProvider.OPENROUTER, "openai/gpt-4o-mini", "GPT-4o mini", 0.15, 0.60),
-        AiModelPreset(AiProvider.OPENROUTER, "anthropic/claude-3.5-haiku", "Claude 3.5 Haiku", 0.80, 4.0),
-        AiModelPreset(AiProvider.OPENROUTER, "deepseek/deepseek-chat", "DeepSeek V3", 0.30, 0.90),
+        // Google Gemini (4 newest)
+        AiModelPreset(AiProvider.GEMINI, "gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", 0.30, 2.50),
+        AiModelPreset(AiProvider.GEMINI, "gemini-4-hydrogen", "Gemini 4 Hydrogen", 1.50, 7.50),
+        AiModelPreset(AiProvider.GEMINI, "gemini-4-neon", "Gemini 4 Neon", 3.00, 15.0),
+        AiModelPreset(AiProvider.GEMINI, "gemini-4-carbon", "Gemini 4 Carbon", 4.00, 20.0),
+        // OpenAI (4 newest)
+        AiModelPreset(AiProvider.OPENAI, "gpt-5-nano", "GPT-5 nano", 0.05, 0.40),
+        AiModelPreset(AiProvider.OPENAI, "gpt-5-mini", "GPT-5 mini", 0.25, 2.00),
+        AiModelPreset(AiProvider.OPENAI, "gpt-5.1", "GPT-5.1", 1.25, 10.0),
+        AiModelPreset(AiProvider.OPENAI, "gpt-5.2", "GPT-5.2", 1.75, 14.0),
+        // Anthropic (4 newest)
+        AiModelPreset(AiProvider.ANTHROPIC, "claude-haiku-5-5", "Claude Haiku 5.5", 0.10, 0.50),
+        AiModelPreset(AiProvider.ANTHROPIC, "claude-sonnet-5-5", "Claude Sonnet 5.5", 2.00, 10.0),
+        AiModelPreset(AiProvider.ANTHROPIC, "claude-opus-5-5", "Claude Opus 5.5", 4.00, 20.0),
+        AiModelPreset(AiProvider.ANTHROPIC, "claude-fable-5-2", "Claude Fable 5.2", 8.00, 40.0),
+        // OpenRouter (4 newest)
+        AiModelPreset(AiProvider.OPENROUTER, "google/gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", 0.30, 2.50),
+        AiModelPreset(AiProvider.OPENROUTER, "openai/gpt-5-mini", "GPT-5 mini", 0.25, 2.00),
+        AiModelPreset(AiProvider.OPENROUTER, "anthropic/claude-haiku-5-5", "Claude Haiku 5.5", 0.10, 0.50),
+        AiModelPreset(AiProvider.OPENROUTER, "google/gemini-4-hydrogen", "Gemini 4 Hydrogen", 1.50, 7.50),
     )
+
+    private val nonTextRe = Regex("(embed|imagen|veo|tts|whisper|dall-e|image|audio|realtime|moderation|transcribe|sora|aqa|bison|learnlm|robotics|computer-use|decision|search-preview|davinci|babbage|curie|ada)", RegexOption.IGNORE_CASE)
+    private val datedSnapshotRe = Regex("-\\d{4}-\\d{2}-\\d{2}$|-\\d{8}$|-\\d{3}$")
+    private val versionRankRe = Regex("(?:gemini|gpt|claude-[a-z]+)[-_]?(\\d+)(?:[._-](\\d+))?", RegexOption.IGNORE_CASE)
+    private val openAiChatRe = Regex("^(gpt-|o[134]-|chatgpt-)", RegexOption.IGNORE_CASE)
+    private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    private fun versionRank(id: String): Long {
+        val m = versionRankRe.find(id) ?: return 0L
+        val major = m.groupValues[1].toLongOrNull() ?: 0L
+        val minor = m.groupValues.getOrNull(2)?.toLongOrNull() ?: 0L
+        return major * 100L + minor
+    }
+
+    /** Parses a provider `/models` JSON payload and returns the top [limit] (default 4) newest text models. */
+    fun selectTopLatestModels(provider: AiProvider, rawJson: String, limit: Int = 4): List<AiModelPreset> {
+        val root = runCatching { lenientJson.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return emptyList()
+        data class Ranked(val preset: AiModelPreset, val rank: Long)
+        val ranked = mutableListOf<Ranked>()
+
+        when (provider) {
+            AiProvider.GEMINI -> {
+                val arr = root["models"] as? JsonArray ?: return emptyList()
+                for (el in arr) {
+                    val obj = el as? JsonObject ?: continue
+                    val methods = (obj["supportedGenerationMethods"] as? JsonArray)
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                    if (methods.isNotEmpty() && "generateContent" !in methods) continue
+                    val id = obj["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/")?.trim().orEmpty()
+                    if (id.isBlank() || !id.startsWith("gemini", ignoreCase = true)) continue
+                    if (nonTextRe.containsMatchIn(id) || datedSnapshotRe.containsMatchIn(id)) continue
+                    val known = findPreset(provider, id)
+                    val label = obj["displayName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: known?.label ?: id
+                    val rank = versionRank(id) * 10L - if (id.contains("preview") || id.contains("exp")) 1L else 0L
+                    ranked += Ranked(
+                        AiModelPreset(provider, id, label, known?.inputPerMillion ?: 0.50, known?.outputPerMillion ?: 2.50),
+                        rank
+                    )
+                }
+            }
+            AiProvider.ANTHROPIC -> {
+                val arr = root["data"] as? JsonArray ?: return emptyList()
+                for (el in arr) {
+                    val obj = el as? JsonObject ?: continue
+                    val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (id.isBlank() || nonTextRe.containsMatchIn(id)) continue
+                    val known = findPreset(provider, id)
+                    val label = obj["display_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: known?.label ?: id
+                    val created = obj["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val rank = created.replace(Regex("[^0-9]"), "").take(14).toLongOrNull() ?: versionRank(id)
+                    ranked += Ranked(
+                        AiModelPreset(provider, id, label, known?.inputPerMillion ?: 1.0, known?.outputPerMillion ?: 5.0),
+                        rank
+                    )
+                }
+            }
+            else -> {
+                val arr = root["data"] as? JsonArray ?: return emptyList()
+                for (el in arr) {
+                    val obj = el as? JsonObject ?: continue
+                    val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (id.isBlank() || nonTextRe.containsMatchIn(id)) continue
+                    if (provider == AiProvider.OPENAI && (!openAiChatRe.containsMatchIn(id) || datedSnapshotRe.containsMatchIn(id))) continue
+                    val known = findPreset(provider, id)
+                    val pricing = obj["pricing"] as? JsonObject
+                    val inPrice = pricing?.get("prompt")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.times(1_000_000.0)
+                        ?: known?.inputPerMillion ?: 0.50
+                    val outPrice = pricing?.get("completion")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.times(1_000_000.0)
+                        ?: known?.outputPerMillion ?: 2.0
+                    val label = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: known?.label ?: id
+                    val created = obj["created"]?.jsonPrimitive?.longOrNull ?: 0L
+                    ranked += Ranked(
+                        AiModelPreset(provider, id, label, inPrice, outPrice),
+                        if (created > 0L) created else versionRank(id)
+                    )
+                }
+            }
+        }
+
+        val seen = HashSet<String>()
+        return ranked.sortedByDescending { it.rank }
+            .map { it.preset }
+            .filter { seen.add(it.id.lowercase(Locale.ROOT)) }
+            .take(limit)
+    }
 
     fun presetsFor(provider: AiProvider): List<AiModelPreset> = presets.filter { it.provider == provider }
 

@@ -92,6 +92,7 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
 
     var activeDialog by remember { mutableStateOf<AiSettingsDialog?>(null) }
     var testingConnection by remember { mutableStateOf(false) }
+    var refreshingModels by remember { mutableStateOf(false) }
 
     SettingsSectionLabel(text = stringResource(R.string.ai_sub_settings_section))
 
@@ -156,20 +157,74 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             )
         }
 
-        val preset = AiSubtitleModels.findPreset(settings.provider, settings.modelId)
-        val modelDisplay = preset?.label ?: settings.modelId.ifBlank { stringResource(R.string.ai_sub_not_set) }
+        val effectiveModels = settings.liveModels.ifEmpty { AiSubtitleModels.presetsFor(settings.provider) }.take(4)
+        val isFav = settings.favoriteModels.any { it.equals(settings.modelId, ignoreCase = true) }
+        val preset = effectiveModels.firstOrNull { it.id.equals(settings.modelId, ignoreCase = true) }
+            ?: AiSubtitleModels.findPreset(settings.provider, settings.modelId)
+        val modelName = preset?.label ?: settings.modelId.ifBlank { stringResource(R.string.ai_sub_not_set) }
+        val modelDisplay = if (isFav && settings.modelId.isNotBlank()) "★ $modelName" else modelName
         SettingsActionRow(
             title = stringResource(R.string.ai_sub_model_title),
             subtitle = stringResource(R.string.ai_sub_model_desc),
             value = modelDisplay,
             onClick = {
-                activeDialog = if (AiSubtitleModels.presetsFor(settings.provider).isEmpty()) {
+                activeDialog = if (effectiveModels.isEmpty() && settings.favoriteModels.isEmpty()) {
                     AiSettingsDialog.CUSTOM_MODEL
                 } else {
                     AiSettingsDialog.MODEL
                 }
             },
             enabled = enabled,
+        )
+
+        if (settings.modelId.isNotBlank()) {
+            SettingsToggleRow(
+                title = stringResource(R.string.ai_sub_favorite_model_title),
+                subtitle = stringResource(R.string.ai_sub_favorite_model_desc),
+                checked = isFav,
+                onToggle = { AiSubtitlePreferences.toggleFavoriteModel(context, settings.modelId) },
+                enabled = enabled,
+            )
+        }
+
+        val refreshMissingMsg = stringResource(R.string.ai_sub_not_configured)
+        val refreshOkFmt = stringResource(R.string.ai_sub_refresh_models_success)
+        val refreshFailFmt = stringResource(R.string.ai_sub_refresh_models_failed)
+        SettingsActionRow(
+            title = stringResource(R.string.ai_sub_refresh_models_title),
+            subtitle = stringResource(R.string.ai_sub_refresh_models_desc),
+            value = when {
+                refreshingModels -> stringResource(R.string.ai_sub_refreshing_models)
+                settings.liveModels.isNotEmpty() -> stringResource(R.string.ai_sub_models_live_badge)
+                else -> null
+            },
+            onClick = {
+                if (refreshingModels) return@SettingsActionRow
+                val key = AiSubtitlePreferences.getApiKey(context, settings.provider)
+                val baseUrl = AiSubtitlePreferences.baseUrlFor(settings)
+                if (key.isNullOrBlank() || baseUrl.isBlank()) {
+                    Toast.makeText(context, refreshMissingMsg, Toast.LENGTH_LONG).show()
+                    return@SettingsActionRow
+                }
+                refreshingModels = true
+                scope.launch {
+                    val res = AiTranslationClient().fetchLatestModels(
+                        AiClientConfig(settings.provider, key, settings.modelId, baseUrl),
+                        limit = 4
+                    )
+                    refreshingModels = false
+                    res.fold(
+                        onSuccess = { models ->
+                            AiSubtitlePreferences.setLiveModels(context, settings.provider, models)
+                            Toast.makeText(context, String.format(refreshOkFmt, models.size), Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(context, String.format(refreshFailFmt, err.message ?: ""), Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            },
+            enabled = enabled && !refreshingModels,
         )
 
         SettingsActionRow(
@@ -282,14 +337,24 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
         }
         AiSettingsDialog.MODEL -> {
             val customLabel = stringResource(R.string.ai_sub_model_custom)
-            val presets = AiSubtitleModels.presetsFor(settings.provider)
-            val options = presets.map {
-                it.id to "${it.label} (\$${it.inputPerMillion} / \$${it.outputPerMillion} per 1M)"
-            } + ("__custom__" to customLabel)
+            val newestFour = settings.liveModels.ifEmpty { AiSubtitleModels.presetsFor(settings.provider) }.take(4)
+            val favLower = settings.favoriteModels.map { it.lowercase() }.toSet()
+            val favOptions = settings.favoriteModels.map { favId ->
+                val known = newestFour.firstOrNull { it.id.equals(favId, ignoreCase = true) }
+                    ?: AiSubtitleModels.findPreset(settings.provider, favId)
+                val (inP, outP) = if (known != null) known.inputPerMillion to known.outputPerMillion
+                else AiSubtitleModels.pricingFor(settings.provider, favId)
+                favId to "★ ${known?.label ?: favId} (\$${inP} / \$${outP} per 1M)"
+            }
+            val latestOptions = newestFour
+                .filterNot { it.id.lowercase() in favLower }
+                .map { it.id to "${it.label} (\$${it.inputPerMillion} / \$${it.outputPerMillion} per 1M)" }
+            val allListed = (favOptions + latestOptions).map { it.first.lowercase() }.toSet()
+            val options = favOptions + latestOptions + ("__custom__" to customLabel)
             AiChoiceDialog(
                 title = stringResource(R.string.ai_sub_model_title),
                 options = options,
-                selectedId = if (presets.any { it.id == settings.modelId }) settings.modelId else "__custom__",
+                selectedId = if (settings.modelId.lowercase() in allListed) settings.modelId else "__custom__",
                 onSelected = { id ->
                     if (id == "__custom__") {
                         activeDialog = AiSettingsDialog.CUSTOM_MODEL

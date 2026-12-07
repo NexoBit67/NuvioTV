@@ -3682,4 +3682,12 @@
     <string name="ai_sub_status_running">מתרגם עם AI: %1$d / %2$d</string>
     <string name="ai_sub_status_done">תורגם עם AI (%1$d שורות)</string>
     <string name="ai_sub_status_error">שגיאת תרגום AI: %1$s</string>
+    <string name="ai_sub_favorite_model_title">הוסף מודל זה למועדפים (★)</string>
+    <string name="ai_sub_favorite_model_desc">נועץ את המודל הנבחר במועדפים כך שיישאר זמין תמיד גם כשיוצאים מודלים חדשים</string>
+    <string name="ai_sub_refresh_models_title">טען 4 מודלים הכי חדשים (Live)</string>
+    <string name="ai_sub_refresh_models_desc">שולף את 4 המודלים החדשים ביותר ישירות מה-API של הספק</string>
+    <string name="ai_sub_refreshing_models">טוען…</string>
+    <string name="ai_sub_models_live_badge">עדכני (4)</string>
+    <string name="ai_sub_refresh_models_success">נטענו %1$d המודלים החדשים ביותר</string>
+    <string name="ai_sub_refresh_models_failed">טעינת המודלים נכשלה: %1$s</string>
 </resources>

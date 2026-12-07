@@ -78,6 +78,31 @@ class AiTranslationClient(
         reply.trim().take(40)
     }
 
+    suspend fun fetchLatestModels(config: AiClientConfig, limit: Int = 4): Result<List<AiModelPreset>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val base = config.baseUrl.trimEnd('/')
+                val builder = Request.Builder().url("$base/models").get()
+                when (config.provider) {
+                    AiProvider.GEMINI -> builder.header("x-goog-api-key", config.apiKey)
+                    AiProvider.ANTHROPIC -> builder
+                        .header("x-api-key", config.apiKey)
+                        .header("anthropic-version", "2023-06-01")
+                    else -> builder.header("Authorization", "Bearer ${config.apiKey}")
+                }
+                val body = httpClient.newCall(builder.build()).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw AiTranslationException("HTTP ${resp.code}: ${extractErrorMessage(text)}", resp.code)
+                    }
+                    text
+                }
+                val models = AiSubtitleModels.selectTopLatestModels(config.provider, body, limit)
+                if (models.isEmpty()) throw AiTranslationException("No compatible text models returned")
+                models
+            }
+        }
+
     private suspend fun complete(config: AiClientConfig, system: String, user: String): String =
         withContext(Dispatchers.IO) {
             val request = when (config.provider) {

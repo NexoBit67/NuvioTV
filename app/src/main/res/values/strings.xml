@@ -3688,4 +3688,12 @@
     <string name="ai_sub_status_running">AI Translating: %1$d / %2$d</string>
     <string name="ai_sub_status_done">AI Translated (%1$d lines)</string>
     <string name="ai_sub_status_error">AI Translation error: %1$s</string>
+    <string name="ai_sub_favorite_model_title">Favorite this model (★)</string>
+    <string name="ai_sub_favorite_model_desc">Pin the selected model to Favorites so it always stays available even when newer models arrive</string>
+    <string name="ai_sub_refresh_models_title">Refresh 4 newest models (Live)</string>
+    <string name="ai_sub_refresh_models_desc">Fetch the 4 newest models directly from your AI provider</string>
+    <string name="ai_sub_refreshing_models">Loading…</string>
+    <string name="ai_sub_models_live_badge">Live (4)</string>
+    <string name="ai_sub_refresh_models_success">Loaded %1$d newest models</string>
+    <string name="ai_sub_refresh_models_failed">Could not load models: %1$s</string>
 </resources>
