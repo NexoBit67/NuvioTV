@@ -59,20 +59,30 @@ class ServerConfigurationStore @Inject constructor(
             .clear()
             .commit()
 
-    private fun officialConfiguration() = ServerConfiguration(
-        backendUrl = BuildConfig.SUPABASE_URL.trimEnd('/'),
-        publishableKey = BuildConfig.SUPABASE_ANON_KEY,
-        capabilities = ServerCapabilities(
-            emailPasswordAuth = false,
-            tvLogin = true,
-            watchParty = true
-        ),
-        isCustom = false,
-        fallbackBackendUrl = BuildConfig.SUPABASE_FALLBACK_URL.trim().trimEnd('/').takeIf { it.isNotBlank() },
-        tvLoginWebBaseUrl = BuildConfig.TV_LOGIN_WEB_BASE_URL,
-        deviceLoginWebBaseUrl = BuildConfig.DEVICE_LOGIN_WEB_BASE_URL,
-        avatarPublicBaseUrl = BuildConfig.AVATAR_PUBLIC_BASE_URL.trimEnd('/').takeIf { it.isNotBlank() }
-    )
+    private fun isPersonalBackendUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return !lower.contains("://api.nuvio.tv") && !lower.contains("nuvioapp.space")
+    }
+
+    private fun officialConfiguration(): ServerConfiguration {
+        val backendUrl = BuildConfig.SUPABASE_URL.trimEnd('/')
+        val personalBackend = isPersonalBackendUrl(backendUrl)
+        return ServerConfiguration(
+            backendUrl = backendUrl,
+            publishableKey = BuildConfig.SUPABASE_ANON_KEY,
+            capabilities = ServerCapabilities(
+                emailPasswordAuth = personalBackend,
+                tvLogin = !personalBackend,
+                watchParty = true
+            ),
+            isCustom = false,
+            fallbackBackendUrl = BuildConfig.SUPABASE_FALLBACK_URL.trim().trimEnd('/').takeIf { it.isNotBlank() },
+            tvLoginWebBaseUrl = BuildConfig.TV_LOGIN_WEB_BASE_URL,
+            deviceLoginWebBaseUrl = BuildConfig.DEVICE_LOGIN_WEB_BASE_URL,
+            avatarPublicBaseUrl = BuildConfig.AVATAR_PUBLIC_BASE_URL.trimEnd('/').takeIf { it.isNotBlank() }
+        )
+    }
 
     private companion object {
         const val PREFERENCES_NAME = "server_configuration"
