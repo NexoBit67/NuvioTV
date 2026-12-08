@@ -53,6 +53,7 @@ import androidx.tv.material3.Text
 import com.nuvio.tv.R
 import com.nuvio.tv.core.player.ai.AiClientConfig
 import com.nuvio.tv.core.player.ai.AiProvider
+import com.nuvio.tv.core.player.ai.AiSubtitleEncryptedVault
 import com.nuvio.tv.core.player.ai.AiSubtitleModels
 import com.nuvio.tv.core.player.ai.AiSubtitlePreferences
 import com.nuvio.tv.core.player.ai.AiTranslationClient
@@ -75,8 +76,11 @@ private enum class AiSettingsDialog {
     CUSTOM_BASE_URL,
     MODEL,
     CUSTOM_MODEL,
+    EDIT_PRICE,
     TARGET_LANGUAGE,
     MODE,
+    VAULT_SAVE,
+    VAULT_RESTORE,
 }
 
 /**
@@ -91,8 +95,10 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
     val settings by AiSubtitlePreferences.settings.collectAsStateWithLifecycle()
 
     var activeDialog by remember { mutableStateOf<AiSettingsDialog?>(null) }
+    var modelsExpanded by remember { mutableStateOf(false) }
     var testingConnection by remember { mutableStateOf(false) }
     var refreshingModels by remember { mutableStateOf(false) }
+    var vaultBusy by remember { mutableStateOf(false) }
 
     SettingsSectionLabel(text = stringResource(R.string.ai_sub_settings_section))
 
@@ -157,17 +163,19 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             )
         }
 
-        val effectiveModels = settings.liveModels.ifEmpty { AiSubtitleModels.presetsFor(settings.provider) }.take(4)
+        val effectiveModels = settings.liveModels.ifEmpty { AiSubtitleModels.presetsFor(settings.provider) }
         val isFav = settings.favoriteModels.any { it.equals(settings.modelId, ignoreCase = true) }
         val preset = effectiveModels.firstOrNull { it.id.equals(settings.modelId, ignoreCase = true) }
             ?: AiSubtitleModels.findPreset(settings.provider, settings.modelId)
         val modelName = preset?.label ?: settings.modelId.ifBlank { stringResource(R.string.ai_sub_not_set) }
         val modelDisplay = if (isFav && settings.modelId.isNotBlank()) "★ $modelName" else modelName
+        val (activeInPrice, activeOutPrice) = AiSubtitleModels.pricingFor(settings.provider, settings.modelId)
         SettingsActionRow(
             title = stringResource(R.string.ai_sub_model_title),
             subtitle = stringResource(R.string.ai_sub_model_desc),
             value = modelDisplay,
             onClick = {
+                modelsExpanded = false
                 activeDialog = if (effectiveModels.isEmpty() && settings.favoriteModels.isEmpty()) {
                     AiSettingsDialog.CUSTOM_MODEL
                 } else {
@@ -185,6 +193,14 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
                 onToggle = { AiSubtitlePreferences.toggleFavoriteModel(context, settings.modelId) },
                 enabled = enabled,
             )
+
+            SettingsActionRow(
+                title = stringResource(R.string.ai_sub_edit_price_title),
+                subtitle = stringResource(R.string.ai_sub_edit_price_desc),
+                value = "\$${activeInPrice} / \$${activeOutPrice}",
+                onClick = { activeDialog = AiSettingsDialog.EDIT_PRICE },
+                enabled = enabled,
+            )
         }
 
         val refreshMissingMsg = stringResource(R.string.ai_sub_not_configured)
@@ -195,7 +211,7 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             subtitle = stringResource(R.string.ai_sub_refresh_models_desc),
             value = when {
                 refreshingModels -> stringResource(R.string.ai_sub_refreshing_models)
-                settings.liveModels.isNotEmpty() -> stringResource(R.string.ai_sub_models_live_badge)
+                settings.liveModels.isNotEmpty() -> "Live (${settings.liveModels.size})"
                 else -> null
             },
             onClick = {
@@ -210,7 +226,7 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
                 scope.launch {
                     val res = AiTranslationClient().fetchLatestModels(
                         AiClientConfig(settings.provider, key, settings.modelId, baseUrl),
-                        limit = 4
+                        limit = 40
                     )
                     refreshingModels = false
                     res.fold(
@@ -249,6 +265,22 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             checked = settings.cloudUploadEnabled,
             onToggle = { AiSubtitlePreferences.setCloudUploadEnabled(context, !settings.cloudUploadEnabled) },
             enabled = enabled,
+        )
+
+        SettingsActionRow(
+            title = stringResource(R.string.ai_sub_vault_save_title),
+            subtitle = stringResource(R.string.ai_sub_vault_save_desc),
+            value = if (vaultBusy) stringResource(R.string.ai_sub_vault_busy) else null,
+            onClick = { activeDialog = AiSettingsDialog.VAULT_SAVE },
+            enabled = enabled && !vaultBusy,
+        )
+
+        SettingsActionRow(
+            title = stringResource(R.string.ai_sub_vault_restore_title),
+            subtitle = stringResource(R.string.ai_sub_vault_restore_desc),
+            value = if (vaultBusy) stringResource(R.string.ai_sub_vault_busy) else null,
+            onClick = { activeDialog = AiSettingsDialog.VAULT_RESTORE },
+            enabled = enabled && !vaultBusy,
         )
 
         val testOkFmt = stringResource(R.string.ai_sub_test_success)
@@ -345,32 +377,130 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
         }
         AiSettingsDialog.MODEL -> {
             val customLabel = stringResource(R.string.ai_sub_model_custom)
-            val newestFour = settings.liveModels.ifEmpty { AiSubtitleModels.presetsFor(settings.provider) }.take(4)
+            val seeMoreFmt = stringResource(R.string.ai_sub_see_more_models)
+            val mergedModels = buildList {
+                val seen = HashSet<String>()
+                for (m in settings.liveModels + AiSubtitleModels.presetsFor(settings.provider)) {
+                    if (seen.add(m.id.lowercase())) add(m)
+                }
+            }
             val favLower = settings.favoriteModels.map { it.lowercase() }.toSet()
             val favOptions = settings.favoriteModels.map { favId ->
-                val known = newestFour.firstOrNull { it.id.equals(favId, ignoreCase = true) }
-                    ?: AiSubtitleModels.findPreset(settings.provider, favId)
-                val (inP, outP) = if (known != null) known.inputPerMillion to known.outputPerMillion
-                else AiSubtitleModels.pricingFor(settings.provider, favId)
+                val known = mergedModels.firstOrNull { it.id.equals(favId, ignoreCase = true) }
+                val customOverride = settings.customPrices[AiSubtitlePreferences.priceKey(settings.provider, favId)]
+                val (inP, outP) = customOverride
+                    ?: known?.let { it.inputPerMillion to it.outputPerMillion }
+                    ?: AiSubtitleModels.pricingFor(settings.provider, favId)
                 favId to "★ ${known?.label ?: favId} (\$${inP} / \$${outP} per 1M)"
             }
-            val latestOptions = newestFour
-                .filterNot { it.id.lowercase() in favLower }
-                .map { it.id to "${it.label} (\$${it.inputPerMillion} / \$${it.outputPerMillion} per 1M)" }
-            val allListed = (favOptions + latestOptions).map { it.first.lowercase() }.toSet()
-            val options = favOptions + latestOptions + ("__custom__" to customLabel)
+            val nonFav = mergedModels.filterNot { it.id.lowercase() in favLower }
+            val visible = if (modelsExpanded) nonFav else nonFav.take(4)
+            val hiddenCount = (nonFav.size - visible.size).coerceAtLeast(0)
+            val modelOptions = visible.map { m ->
+                val customOverride = settings.customPrices[AiSubtitlePreferences.priceKey(settings.provider, m.id)]
+                val inP = customOverride?.first ?: m.inputPerMillion
+                val outP = customOverride?.second ?: m.outputPerMillion
+                m.id to "${m.label} (\$${inP} / \$${outP} per 1M)"
+            }
+            val allListed = (favOptions + modelOptions).map { it.first.lowercase() }.toSet()
+            val options = buildList {
+                addAll(favOptions)
+                addAll(modelOptions)
+                if (hiddenCount > 0) {
+                    add("__see_more__" to String.format(seeMoreFmt, hiddenCount))
+                }
+                add("__custom__" to customLabel)
+            }
             AiChoiceDialog(
                 title = stringResource(R.string.ai_sub_model_title),
                 options = options,
                 selectedId = if (settings.modelId.lowercase() in allListed) settings.modelId else "__custom__",
                 onSelected = { id ->
-                    if (id == "__custom__") {
-                        activeDialog = AiSettingsDialog.CUSTOM_MODEL
-                    } else {
-                        AiSubtitlePreferences.setModel(context, id)
-                        activeDialog = null
+                    when (id) {
+                        "__see_more__" -> modelsExpanded = true
+                        "__custom__" -> activeDialog = AiSettingsDialog.CUSTOM_MODEL
+                        else -> {
+                            AiSubtitlePreferences.setModel(context, id)
+                            activeDialog = null
+                        }
                     }
                 },
+                onDismiss = { activeDialog = null },
+            )
+        }
+        AiSettingsDialog.EDIT_PRICE -> {
+            val (curIn, curOut) = AiSubtitleModels.pricingFor(settings.provider, settings.modelId)
+            val invalidMsg = stringResource(R.string.ai_sub_edit_price_invalid)
+            AiTextInputDialog(
+                title = stringResource(R.string.ai_sub_edit_price_title),
+                subtitle = "${settings.modelId} — ${stringResource(R.string.ai_sub_edit_price_hint)}",
+                placeholder = "0.25 / 2.00",
+                initialValue = "$curIn / $curOut",
+                onSave = { raw ->
+                    val nums = raw.replace("$", "").split(Regex("[/,\\s]+"))
+                        .mapNotNull { it.trim().toDoubleOrNull() }
+                        .filter { it >= 0.0 }
+                    if (nums.size >= 2) {
+                        AiSubtitlePreferences.setCustomPrice(context, settings.provider, settings.modelId, nums[0], nums[1])
+                        activeDialog = null
+                    } else {
+                        Toast.makeText(context, invalidMsg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onClear = {
+                    AiSubtitlePreferences.clearCustomPrice(context, settings.provider, settings.modelId)
+                    activeDialog = null
+                },
+                onDismiss = { activeDialog = null },
+            )
+        }
+        AiSettingsDialog.VAULT_SAVE -> {
+            val savedFmt = stringResource(R.string.ai_sub_vault_saved)
+            val failedFmt = stringResource(R.string.ai_sub_vault_failed)
+            AiTextInputDialog(
+                title = stringResource(R.string.ai_sub_vault_save_title),
+                subtitle = stringResource(R.string.ai_sub_vault_pin_hint),
+                placeholder = "PIN / Passphrase",
+                initialValue = "",
+                onSave = { pin ->
+                    activeDialog = null
+                    vaultBusy = true
+                    scope.launch {
+                        val res = AiSubtitleEncryptedVault.uploadVault(context, pin)
+                        vaultBusy = false
+                        val msg = res.fold(
+                            onSuccess = { String.format(savedFmt, it) },
+                            onFailure = { String.format(failedFmt, it.message ?: "") }
+                        )
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                },
+                onClear = null,
+                onDismiss = { activeDialog = null },
+            )
+        }
+        AiSettingsDialog.VAULT_RESTORE -> {
+            val restoredFmt = stringResource(R.string.ai_sub_vault_restored)
+            val failedFmt = stringResource(R.string.ai_sub_vault_failed)
+            AiTextInputDialog(
+                title = stringResource(R.string.ai_sub_vault_restore_title),
+                subtitle = stringResource(R.string.ai_sub_vault_pin_hint),
+                placeholder = "PIN / Passphrase",
+                initialValue = "",
+                onSave = { pin ->
+                    activeDialog = null
+                    vaultBusy = true
+                    scope.launch {
+                        val res = AiSubtitleEncryptedVault.restoreVault(context, pin)
+                        vaultBusy = false
+                        val msg = res.fold(
+                            onSuccess = { String.format(restoredFmt, it) },
+                            onFailure = { String.format(failedFmt, it.message ?: "") }
+                        )
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                },
+                onClear = null,
                 onDismiss = { activeDialog = null },
             )
         }

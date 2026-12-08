@@ -50,26 +50,39 @@ data class AiTargetLanguage(val code: String, val englishName: String, val nativ
 
 object AiSubtitleModels {
     val presets: List<AiModelPreset> = listOf(
-        // Google Gemini (4 newest)
+        // Google Gemini (4 newest + popular fallbacks)
         AiModelPreset(AiProvider.GEMINI, "gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", 0.30, 2.50),
         AiModelPreset(AiProvider.GEMINI, "gemini-4-hydrogen", "Gemini 4 Hydrogen", 1.50, 7.50),
         AiModelPreset(AiProvider.GEMINI, "gemini-4-neon", "Gemini 4 Neon", 3.00, 15.0),
         AiModelPreset(AiProvider.GEMINI, "gemini-4-carbon", "Gemini 4 Carbon", 4.00, 20.0),
-        // OpenAI (4 newest)
+        AiModelPreset(AiProvider.GEMINI, "gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", 0.10, 0.40),
+        AiModelPreset(AiProvider.GEMINI, "gemini-2.5-flash", "Gemini 2.5 Flash", 0.30, 2.50),
+        AiModelPreset(AiProvider.GEMINI, "gemini-2.5-pro", "Gemini 2.5 Pro", 1.25, 10.0),
+        // OpenAI (4 newest + popular fallbacks)
         AiModelPreset(AiProvider.OPENAI, "gpt-5-nano", "GPT-5 nano", 0.05, 0.40),
         AiModelPreset(AiProvider.OPENAI, "gpt-5-mini", "GPT-5 mini", 0.25, 2.00),
         AiModelPreset(AiProvider.OPENAI, "gpt-5.1", "GPT-5.1", 1.25, 10.0),
         AiModelPreset(AiProvider.OPENAI, "gpt-5.2", "GPT-5.2", 1.75, 14.0),
-        // Anthropic (4 newest)
+        AiModelPreset(AiProvider.OPENAI, "gpt-5", "GPT-5", 1.25, 10.0),
+        AiModelPreset(AiProvider.OPENAI, "gpt-4.1-nano", "GPT-4.1 nano", 0.10, 0.40),
+        AiModelPreset(AiProvider.OPENAI, "gpt-4.1-mini", "GPT-4.1 mini", 0.40, 1.60),
+        AiModelPreset(AiProvider.OPENAI, "gpt-4o-mini", "GPT-4o mini", 0.15, 0.60),
+        // Anthropic (4 newest + popular fallbacks)
         AiModelPreset(AiProvider.ANTHROPIC, "claude-haiku-5-5", "Claude Haiku 5.5", 0.10, 0.50),
         AiModelPreset(AiProvider.ANTHROPIC, "claude-sonnet-5-5", "Claude Sonnet 5.5", 2.00, 10.0),
         AiModelPreset(AiProvider.ANTHROPIC, "claude-opus-5-5", "Claude Opus 5.5", 4.00, 20.0),
         AiModelPreset(AiProvider.ANTHROPIC, "claude-fable-5-2", "Claude Fable 5.2", 8.00, 40.0),
-        // OpenRouter (4 newest)
+        AiModelPreset(AiProvider.ANTHROPIC, "claude-haiku-4-5", "Claude Haiku 4.5", 1.00, 5.00),
+        AiModelPreset(AiProvider.ANTHROPIC, "claude-sonnet-4-5", "Claude Sonnet 4.5", 3.00, 15.0),
+        // OpenRouter (4 newest + popular fallbacks)
         AiModelPreset(AiProvider.OPENROUTER, "google/gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", 0.30, 2.50),
         AiModelPreset(AiProvider.OPENROUTER, "openai/gpt-5-mini", "GPT-5 mini", 0.25, 2.00),
         AiModelPreset(AiProvider.OPENROUTER, "anthropic/claude-haiku-5-5", "Claude Haiku 5.5", 0.10, 0.50),
         AiModelPreset(AiProvider.OPENROUTER, "google/gemini-4-hydrogen", "Gemini 4 Hydrogen", 1.50, 7.50),
+        AiModelPreset(AiProvider.OPENROUTER, "openai/gpt-5-nano", "GPT-5 nano", 0.05, 0.40),
+        AiModelPreset(AiProvider.OPENROUTER, "google/gemini-2.5-flash", "Gemini 2.5 Flash", 0.30, 2.50),
+        AiModelPreset(AiProvider.OPENROUTER, "deepseek/deepseek-chat-v3-0324", "DeepSeek V3", 0.27, 1.10),
+        AiModelPreset(AiProvider.OPENROUTER, "anthropic/claude-sonnet-5-5", "Claude Sonnet 5.5", 2.00, 10.0),
     )
 
     private val nonTextRe = Regex("(embed|imagen|veo|tts|whisper|dall-e|image|audio|realtime|moderation|transcribe|sora|aqa|bison|learnlm|robotics|computer-use|decision|search-preview|davinci|babbage|curie|ada)", RegexOption.IGNORE_CASE)
@@ -167,8 +180,13 @@ object AiSubtitleModels {
     fun findPreset(provider: AiProvider, modelId: String): AiModelPreset? =
         presets.firstOrNull { it.provider == provider && it.id == modelId }
 
+    /** Optional per-model price override resolver wired by [AiSubtitlePreferences]. */
+    @Volatile
+    var customPriceResolver: ((AiProvider, String) -> Pair<Double, Double>?)? = null
+
     /** Unknown/custom models are priced like a mid-tier model so the estimate errs high. */
     fun pricingFor(provider: AiProvider, modelId: String): Pair<Double, Double> {
+        customPriceResolver?.invoke(provider, modelId)?.let { return it }
         val preset = findPreset(provider, modelId)
         return if (preset != null) preset.inputPerMillion to preset.outputPerMillion else 0.50 to 2.0
     }
