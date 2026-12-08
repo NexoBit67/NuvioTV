@@ -11,6 +11,7 @@ import com.nuvio.tv.core.player.ai.AiProvider
 import com.nuvio.tv.core.player.ai.AiRtlFormatter
 import com.nuvio.tv.core.player.ai.AiSourceCue
 import com.nuvio.tv.core.player.ai.AiSubtitleCache
+import com.nuvio.tv.core.player.ai.AiSubtitleCloudUploader
 import com.nuvio.tv.core.player.ai.AiSubtitleModels
 import com.nuvio.tv.core.player.ai.AiSubtitlePreferences
 import com.nuvio.tv.core.player.ai.AiTargetLanguage
@@ -272,9 +273,33 @@ internal fun PlayerRuntimeController.startAiSubtitleTranslation(plan: AiTranslat
         fun stillSelected(): Boolean =
             !published || _uiState.value.selectedAddonSubtitle?.url == syntheticUrl
 
+        fun triggerCloudUpload() {
+            val snapshotCues = cues
+            val snapshotTranslated = translated.toMap()
+            if (snapshotTranslated.isEmpty()) return
+            val total = if (plan.isLiveEmbedded) plan.totalCues.coerceAtLeast(snapshotCues.size) else snapshotCues.size
+            scope.launch {
+                AiSubtitleCloudUploader.uploadIfEnabled(
+                    context = context,
+                    mediaId = contentId,
+                    contentType = contentType,
+                    season = currentSeason,
+                    episode = currentEpisode,
+                    targetLanguage = plan.target,
+                    sourceKey = plan.cacheKey,
+                    modelId = plan.modelId,
+                    title = titleHint,
+                    cues = snapshotCues,
+                    translated = snapshotTranslated,
+                    totalCount = total,
+                )
+            }
+        }
+
         publishStatus(running = true)
         if (translated.isNotEmpty()) publish(force = true)
 
+        var lastUploadedCount = 0
         var consecutiveErrors = 0
         while (isActive && stillSelected()) {
             if (plan.isLiveEmbedded) {
@@ -291,6 +316,10 @@ internal fun PlayerRuntimeController.startAiSubtitleTranslation(plan: AiTranslat
                 )
             if (shouldWait) {
                 if (dirty) publish(force = true)
+                if (translated.size > lastUploadedCount) {
+                    lastUploadedCount = translated.size
+                    triggerCloudUpload()
+                }
                 if (!plan.isLiveEmbedded && plan.mode == AiTranslationMode.FULL && nextBatch == null) {
                     publishStatus(running = false)
                     break

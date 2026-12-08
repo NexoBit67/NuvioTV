@@ -243,6 +243,14 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             enabled = enabled,
         )
 
+        SettingsToggleRow(
+            title = stringResource(R.string.ai_sub_cloud_upload_title),
+            subtitle = stringResource(R.string.ai_sub_cloud_upload_desc),
+            checked = settings.cloudUploadEnabled,
+            onToggle = { AiSubtitlePreferences.setCloudUploadEnabled(context, !settings.cloudUploadEnabled) },
+            enabled = enabled,
+        )
+
         val testOkFmt = stringResource(R.string.ai_sub_test_success)
         val testFailFmt = stringResource(R.string.ai_sub_test_failed)
         val testMissingMsg = stringResource(R.string.ai_sub_not_configured)

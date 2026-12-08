@@ -16,6 +16,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 data class AiSubtitleSettings(
     val enabled: Boolean = false,
+    val cloudUploadEnabled: Boolean = true,
     val provider: AiProvider = AiProvider.GEMINI,
     val modelId: String = AiSubtitleModels.defaultModelFor(AiProvider.GEMINI),
     val customBaseUrl: String = "",
@@ -44,6 +45,7 @@ object AiSubtitlePreferences {
     private const val TAG = "AiSubtitlePrefs"
     private const val PREFS_NAME = "nuvio_tv_ai_subtitles"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_CLOUD_UPLOAD = "cloud_upload_enabled"
     private const val KEY_PROVIDER = "provider"
     private const val KEY_MODEL_PREFIX = "model_"
     private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
@@ -102,6 +104,7 @@ object AiSubtitlePreferences {
             .take(4)
         return AiSubtitleSettings(
             enabled = p.getBoolean(KEY_ENABLED, false),
+            cloudUploadEnabled = p.getBoolean(KEY_CLOUD_UPLOAD, true),
             provider = provider,
             modelId = p.getString(KEY_MODEL_PREFIX + provider.id, null)
                 ?: AiSubtitleModels.defaultModelFor(provider),
@@ -121,6 +124,11 @@ object AiSubtitlePreferences {
 
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
+        reload(context)
+    }
+
+    fun setCloudUploadEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CLOUD_UPLOAD, enabled).apply()
         reload(context)
     }
 

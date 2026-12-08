@@ -3654,6 +3654,8 @@
     <string name="ai_sub_target_auto">Auto (preferred subtitle language)</string>
     <string name="ai_sub_mode_title">Translation mode</string>
     <string name="ai_sub_mode_desc">Full translates in background; Windowed translates only ahead of playback</string>
+    <string name="ai_sub_cloud_upload_title">Auto-Save to Cloud Addon</string>
+    <string name="ai_sub_cloud_upload_desc">Upload finished AI subtitles to your personal Supabase cloud addon for all your devices</string>
     <string name="ai_sub_mode_full">Full subtitle in background</string>
     <string name="ai_sub_mode_windowed">While watching (rolling windows)</string>
     <string name="ai_sub_test_title">Test AI connection</string>

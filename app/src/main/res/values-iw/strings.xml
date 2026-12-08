@@ -3648,6 +3648,8 @@
     <string name="ai_sub_target_auto">אוטומטי (שפת הכתוביות המועדפת)</string>
     <string name="ai_sub_mode_title">מצב תרגום</string>
     <string name="ai_sub_mode_desc">מלא מתרגם הכל ברקע; חלונות מתרגם רק כמה דקות קדימה תוך כדי צפייה</string>
+    <string name="ai_sub_cloud_upload_title">שמירה אוטומטית לתוסף בענן</string>
+    <string name="ai_sub_cloud_upload_desc">העלאה אוטומטית של כתוביות שתורגמו לתוסף ה-Supabase הפרטי שלך לכל המכשירים</string>
     <string name="ai_sub_mode_full">תרגום מלא ברקע</string>
     <string name="ai_sub_mode_windowed">תרגום תוך כדי צפייה (חלונות)</string>
     <string name="ai_sub_test_title">בדיקת חיבור AI</string>
