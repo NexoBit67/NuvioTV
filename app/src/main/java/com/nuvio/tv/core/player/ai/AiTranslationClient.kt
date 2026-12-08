@@ -105,31 +105,54 @@ class AiTranslationClient(
 
     private suspend fun complete(config: AiClientConfig, system: String, user: String): String =
         withContext(Dispatchers.IO) {
-            val request = when (config.provider) {
-                AiProvider.GEMINI -> geminiRequest(config, system, user)
-                AiProvider.ANTHROPIC -> anthropicRequest(config, system, user)
-                AiProvider.OPENAI, AiProvider.OPENROUTER, AiProvider.CUSTOM -> openAiRequest(config, system, user)
-            }
-            val body = try {
-                httpClient.newCall(request).execute().use { response ->
-                    val text = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        throw AiTranslationException(
-                            "HTTP ${response.code}: ${extractErrorMessage(text)}",
-                            httpCode = response.code
-                        )
-                    }
-                    text
-                }
+            val useTemperature = supportsCustomTemperature(config.modelId)
+            try {
+                executeComplete(config, system, user, includeTemperature = useTemperature)
             } catch (e: AiTranslationException) {
-                throw e
-            } catch (e: IOException) {
-                throw AiTranslationException("Network error: ${e.message}", cause = e)
+                if (useTemperature && isUnsupportedTemperatureError(e)) {
+                    executeComplete(config, system, user, includeTemperature = false)
+                } else {
+                    throw e
+                }
             }
-            extractReplyText(config.provider, body)
         }
 
-    private fun geminiRequest(config: AiClientConfig, system: String, user: String): Request {
+    private fun executeComplete(
+        config: AiClientConfig,
+        system: String,
+        user: String,
+        includeTemperature: Boolean
+    ): String {
+        val request = when (config.provider) {
+            AiProvider.GEMINI -> geminiRequest(config, system, user, includeTemperature)
+            AiProvider.ANTHROPIC -> anthropicRequest(config, system, user, includeTemperature)
+            AiProvider.OPENAI, AiProvider.OPENROUTER, AiProvider.CUSTOM -> openAiRequest(config, system, user, includeTemperature)
+        }
+        val body = try {
+            httpClient.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw AiTranslationException(
+                        "HTTP ${response.code}: ${extractErrorMessage(text)}",
+                        httpCode = response.code
+                    )
+                }
+                text
+            }
+        } catch (e: AiTranslationException) {
+            throw e
+        } catch (e: IOException) {
+            throw AiTranslationException("Network error: ${e.message}", cause = e)
+        }
+        return extractReplyText(config.provider, body)
+    }
+
+    private fun geminiRequest(
+        config: AiClientConfig,
+        system: String,
+        user: String,
+        includeTemperature: Boolean
+    ): Request {
         val payload = buildJsonObject {
             putJsonObject("systemInstruction") {
                 putJsonArray("parts") { add(buildJsonObject { put("text", system) }) }
@@ -141,7 +164,7 @@ class AiTranslationClient(
                 })
             }
             putJsonObject("generationConfig") {
-                put("temperature", 0.2)
+                if (includeTemperature) put("temperature", 0.2)
                 put("responseMimeType", "application/json")
             }
         }
@@ -153,11 +176,16 @@ class AiTranslationClient(
             .build()
     }
 
-    private fun anthropicRequest(config: AiClientConfig, system: String, user: String): Request {
+    private fun anthropicRequest(
+        config: AiClientConfig,
+        system: String,
+        user: String,
+        includeTemperature: Boolean
+    ): Request {
         val payload = buildJsonObject {
             put("model", config.modelId)
             put("max_tokens", 8192)
-            put("temperature", 0.2)
+            if (includeTemperature) put("temperature", 0.2)
             put("system", system)
             putJsonArray("messages") {
                 add(buildJsonObject {
@@ -174,10 +202,15 @@ class AiTranslationClient(
             .build()
     }
 
-    private fun openAiRequest(config: AiClientConfig, system: String, user: String): Request {
+    private fun openAiRequest(
+        config: AiClientConfig,
+        system: String,
+        user: String,
+        includeTemperature: Boolean
+    ): Request {
         val payload = buildJsonObject {
             put("model", config.modelId)
-            put("temperature", 0.2)
+            if (includeTemperature) put("temperature", 0.2)
             putJsonArray("messages") {
                 add(buildJsonObject { put("role", "system"); put("content", system) })
                 add(buildJsonObject { put("role", "user"); put("content", user) })
@@ -231,6 +264,20 @@ class AiTranslationClient(
         private const val MAX_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 1_200L
         private val RETRYABLE_CODES = setOf(408, 429, 500, 502, 503, 504, 529)
+        private val FIXED_TEMPERATURE_PREFIXES = listOf("gpt-5", "o1", "o3", "o4")
+
+        internal fun supportsCustomTemperature(modelId: String): Boolean {
+            val normalized = modelId.trim().lowercase()
+            if (normalized.isEmpty()) return true
+            val bare = normalized.substringAfterLast('/')
+            return FIXED_TEMPERATURE_PREFIXES.none { prefix ->
+                bare == prefix ||
+                    (bare.startsWith(prefix) && bare[prefix.length] in charArrayOf('.', '-', '_'))
+            }
+        }
+
+        internal fun isUnsupportedTemperatureError(error: AiTranslationException): Boolean =
+            error.httpCode == 400 && error.message?.contains("temperature", ignoreCase = true) == true
 
         val defaultHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
