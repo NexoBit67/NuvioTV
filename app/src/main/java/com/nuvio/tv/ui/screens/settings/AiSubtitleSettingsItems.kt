@@ -58,6 +58,7 @@ import com.nuvio.tv.core.player.ai.AiSubtitleModels
 import com.nuvio.tv.core.player.ai.AiSubtitlePreferences
 import com.nuvio.tv.core.player.ai.AiTranslationClient
 import com.nuvio.tv.core.player.ai.AiTranslationMode
+import com.nuvio.tv.core.player.ai.JevRecommendationService
 import com.nuvio.tv.core.qr.QrCodeGenerator
 import com.nuvio.tv.core.server.AiConfigQrServer
 import com.nuvio.tv.core.server.DeviceIpAddress
@@ -81,6 +82,7 @@ private enum class AiSettingsDialog {
     MODE,
     VAULT_SAVE,
     VAULT_RESTORE,
+    JEV_API_KEY,
 }
 
 /**
@@ -328,6 +330,46 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
         )
     }
 
+    var testingJev by remember { mutableStateOf(false) }
+    SettingsToggleRow(
+        title = "AI For You Picks (TypeSafe Jev)",
+        subtitle = "Automatically rank movies & shows inside every Collection folder for your personal taste.",
+        checked = settings.jevRecommendationsEnabled,
+        onToggle = { AiSubtitlePreferences.setJevRecommendationsEnabled(context, !settings.jevRecommendationsEnabled) },
+        enabled = enabled,
+    )
+
+    SettingsActionRow(
+        title = "TypeSafe Jev API Key",
+        subtitle = "Saved locally and synced encrypted via your AI Vault.",
+        value = if (settings.hasJevKey) AiSubtitlePreferences.maskKey(AiSubtitlePreferences.getJevApiKey(context)) else "Not set",
+        onClick = { activeDialog = AiSettingsDialog.JEV_API_KEY },
+        enabled = enabled,
+    )
+
+    if (settings.hasJevKey) {
+        SettingsActionRow(
+            title = "Test TypeSafe Jev Connection",
+            subtitle = "Verify your TypeSafe Jev API key (~150-300ms).",
+            value = if (testingJev) "Testing…" else null,
+            onClick = {
+                if (testingJev) return@SettingsActionRow
+                val key = AiSubtitlePreferences.getJevApiKey(context).orEmpty()
+                testingJev = true
+                scope.launch {
+                    val res = JevRecommendationService.testConnection(key)
+                    testingJev = false
+                    val msg = res.fold(
+                        onSuccess = { (ms, _) -> "Jev OK (${ms}ms)" },
+                        onFailure = { "Jev failed: ${it.message}" }
+                    )
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            },
+            enabled = enabled && !testingJev,
+        )
+    }
+
     when (activeDialog) {
         AiSettingsDialog.PROVIDER -> {
             AiChoiceDialog(
@@ -501,6 +543,25 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
                     }
                 },
                 onClear = null,
+                onDismiss = { activeDialog = null },
+            )
+        }
+        AiSettingsDialog.JEV_API_KEY -> {
+            AiTextInputDialog(
+                title = "TypeSafe Jev API Key",
+                subtitle = "Enter your TypeSafe API key for instant For You picks inside Collections.",
+                placeholder = "ts_...",
+                initialValue = AiSubtitlePreferences.getJevApiKey(context).orEmpty(),
+                onSave = { value ->
+                    AiSubtitlePreferences.setJevApiKey(context, value)
+                    JevRecommendationService.clearCache()
+                    activeDialog = null
+                },
+                onClear = {
+                    AiSubtitlePreferences.setJevApiKey(context, null)
+                    JevRecommendationService.clearCache()
+                    activeDialog = null
+                },
                 onDismiss = { activeDialog = null },
             )
         }

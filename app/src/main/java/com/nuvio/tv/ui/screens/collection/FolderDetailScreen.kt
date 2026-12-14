@@ -637,7 +637,19 @@ private fun RowsContent(
     trailerPreviewUrls: Map<String, String> = emptyMap(),
     trailerPreviewAudioUrls: Map<String, String> = emptyMap()
 ) {
-    val sourceTabs = uiState.tabs.filter { tab ->
+    val jevTab = uiState.jevForYouRow?.let { row ->
+        FolderTab(
+            label = row.catalogName,
+            typeLabel = "",
+            rawType = row.rawType,
+            source = null,
+            catalogRow = row,
+            isLoading = false,
+            error = null,
+            isAllTab = false
+        )
+    }
+    val sourceTabs = listOfNotNull(jevTab) + uiState.tabs.filter { tab ->
         if (tab.isAllTab) return@filter false
         // Hide sources that returned zero results after loading completed
         if (!tab.isLoading && tab.error == null &&

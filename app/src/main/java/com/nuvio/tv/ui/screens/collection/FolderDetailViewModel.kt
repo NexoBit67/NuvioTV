@@ -92,7 +92,8 @@ data class FolderDetailUiState(
     val selectedTabIndex: Int = 0,
     val isLoading: Boolean = true,
     val followLayoutHomeState: HomeUiState? = null,
-    val movieWatchedStatus: Map<String, Boolean> = emptyMap()
+    val movieWatchedStatus: Map<String, Boolean> = emptyMap(),
+    val jevForYouRow: CatalogRow? = null
 )
 
 data class FolderTab(
@@ -124,6 +125,7 @@ class FolderDetailViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
     private val layoutPreferenceDataStore: LayoutPreferenceDataStore,
     private val watchProgressRepository: WatchProgressRepository,
+    private val libraryRepository: com.nuvio.tv.domain.repository.LibraryRepository,
     private val watchedSeriesStateHolder: com.nuvio.tv.data.local.WatchedSeriesStateHolder,
     private val tmdbService: com.nuvio.tv.core.tmdb.TmdbService,
     private val tmdbMetadataService: com.nuvio.tv.core.tmdb.TmdbMetadataService,
@@ -184,6 +186,8 @@ class FolderDetailViewModel @Inject constructor(
     @Volatile private var mdbBatchHasFired = false
     @Volatile private var mdbLastFocusedRowKey: String? = null
     @Volatile private var currentMdbListSettings: com.nuvio.tv.domain.model.MDBListSettings? = null
+    private var jevRankJob: Job? = null
+    @Volatile private var jevRankFired = false
 
     private val _rowsFocusState = MutableStateFlow(com.nuvio.tv.ui.screens.home.HomeScreenFocusState())
     val rowsFocusState: StateFlow<com.nuvio.tv.ui.screens.home.HomeScreenFocusState> = _rowsFocusState.asStateFlow()
@@ -458,6 +462,7 @@ class FolderDetailViewModel @Inject constructor(
     }
 
     private fun rebuildFollowLayoutState() {
+        scheduleJevForYouRanking()
         val state = _uiState.value
         if (state.viewMode != FolderViewMode.FOLLOW_LAYOUT) return
         val sourceTabs = state.tabs.filter { !it.isAllTab }
@@ -516,9 +521,10 @@ class FolderDetailViewModel @Inject constructor(
 
         if (allRows.isEmpty()) return
 
-        val homeRows = allRows.map { HomeRow.Catalog(it) }
+        val effectiveRows = listOfNotNull(state.jevForYouRow) + allRows
+        val homeRows = effectiveRows.map { HomeRow.Catalog(it) }
         // Only include real (non-placeholder) rows in grid items
-        val realRows = allRows.filter { !it.isLoading }
+        val realRows = effectiveRows.filter { !it.isLoading }
         val gridItems = buildList<GridItem> {
             realRows.forEach { row ->
                 add(GridItem.SectionDivider(
@@ -648,6 +654,49 @@ class FolderDetailViewModel @Inject constructor(
                 s.copy(followLayoutHomeState = homeState)
             }
             scheduleMdbBatchPrefetch()
+        }
+    }
+
+    private fun scheduleJevForYouRanking() {
+        if (jevRankFired || _uiState.value.jevForYouRow != null) return
+        if (!com.nuvio.tv.core.player.ai.JevRecommendationService.isConfigured(appContext)) return
+        val loadedItems = _uiState.value.tabs
+            .filter { !it.isAllTab }
+            .mapNotNull { it.catalogRow?.takeIf { row -> !row.isLoading } }
+            .flatMap { it.items }
+        if (loadedItems.size < 3) return
+        val anyStillLoading = _uiState.value.tabs.any { !it.isAllTab && (it.isLoading || it.catalogRow?.isLoading == true) }
+        jevRankJob?.cancel()
+        jevRankJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.delay(if (anyStillLoading) 750L else 120L)
+            if (jevRankFired || _uiState.value.jevForYouRow != null) return@launch
+            jevRankFired = true
+            val currentState = _uiState.value
+            val candidates = currentState.tabs
+                .filter { !it.isAllTab }
+                .mapNotNull { it.catalogRow?.takeIf { row -> !row.isLoading } }
+                .flatMap { it.items }
+            if (candidates.size < 3) return@launch
+            val watchedItems = runCatching { watchProgressRepository.watchedItems.first() }.getOrDefault(emptyList())
+            val progressList = runCatching { watchProgressRepository.allProgress.first() }.getOrDefault(emptyList())
+            val libraryList = runCatching { libraryRepository.libraryItems.first() }.getOrDefault(emptyList())
+            val watchedMovieIds = runCatching { watchProgressRepository.observeWatchedMovieIds().first() }.getOrDefault(emptySet())
+            val watchedSeriesIds = watchedSeriesStateHolder.fullyWatchedSeriesIds.value
+            val resolvedFolderTitle = currentState.folder?.title.orEmpty()
+            val row = com.nuvio.tv.core.player.ai.JevRecommendationService.rankFolderToRow(
+                context = appContext,
+                folderId = folderId.ifBlank { resolvedFolderTitle },
+                folderTitle = resolvedFolderTitle,
+                collectionTitle = currentState.collectionTitle,
+                candidates = candidates,
+                watchedItems = watchedItems,
+                watchProgress = progressList,
+                libraryItems = libraryList,
+                watchedMovieIds = watchedMovieIds,
+                watchedSeriesIds = watchedSeriesIds,
+            ) ?: return@launch
+            _uiState.update { it.copy(jevForYouRow = row) }
+            rebuildFollowLayoutState()
         }
     }
 

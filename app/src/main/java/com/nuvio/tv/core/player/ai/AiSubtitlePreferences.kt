@@ -17,6 +17,8 @@ import javax.crypto.spec.GCMParameterSpec
 data class AiSubtitleSettings(
     val enabled: Boolean = false,
     val cloudUploadEnabled: Boolean = true,
+    val jevRecommendationsEnabled: Boolean = true,
+    val hasJevKey: Boolean = false,
     val provider: AiProvider = AiProvider.GEMINI,
     val modelId: String = AiSubtitleModels.defaultModelFor(AiProvider.GEMINI),
     val customBaseUrl: String = "",
@@ -48,6 +50,8 @@ object AiSubtitlePreferences {
     private const val PREFS_NAME = "nuvio_tv_ai_subtitles"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_CLOUD_UPLOAD = "cloud_upload_enabled"
+    private const val KEY_JEV_ENABLED = "jev_recommendations_enabled"
+    private const val KEY_JEV_API_KEY = "api_key_enc_typesafe_jev"
     private const val KEY_PROVIDER = "provider"
     private const val KEY_MODEL_PREFIX = "model_"
     private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
@@ -129,6 +133,8 @@ object AiSubtitlePreferences {
         return AiSubtitleSettings(
             enabled = p.getBoolean(KEY_ENABLED, false),
             cloudUploadEnabled = p.getBoolean(KEY_CLOUD_UPLOAD, true),
+            jevRecommendationsEnabled = p.getBoolean(KEY_JEV_ENABLED, true),
+            hasJevKey = p.contains(KEY_JEV_API_KEY),
             provider = provider,
             modelId = p.getString(KEY_MODEL_PREFIX + provider.id, null)
                 ?: AiSubtitleModels.defaultModelFor(provider),
@@ -155,6 +161,33 @@ object AiSubtitlePreferences {
     fun setCloudUploadEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_CLOUD_UPLOAD, enabled).apply()
         reload(context)
+    }
+
+    fun setJevRecommendationsEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_JEV_ENABLED, enabled).apply()
+        reload(context)
+    }
+
+    fun setJevApiKey(context: Context, apiKey: String?) {
+        val editor = prefs(context).edit()
+        val trimmed = apiKey?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            editor.remove(KEY_JEV_API_KEY)
+        } else {
+            val encrypted = AiKeystoreCrypto.encrypt(trimmed)
+            if (encrypted == null) {
+                Log.w(TAG, "Unable to encrypt Jev API key; not saving")
+                return
+            }
+            editor.putString(KEY_JEV_API_KEY, encrypted)
+        }
+        editor.apply()
+        reload(context)
+    }
+
+    fun getJevApiKey(context: Context): String? {
+        val stored = prefs(context).getString(KEY_JEV_API_KEY, null) ?: return null
+        return AiKeystoreCrypto.decrypt(stored)
     }
 
     fun setProvider(context: Context, provider: AiProvider) {
@@ -249,6 +282,8 @@ object AiSubtitlePreferences {
         targetLanguage: String?,
         mode: AiTranslationMode?,
         cloudUploadEnabled: Boolean?,
+        typesafeJevApiKey: String? = null,
+        jevRecommendationsEnabled: Boolean? = null,
     ) {
         val editor = prefs(context).edit()
         editor.putBoolean(KEY_ENABLED, true)
@@ -259,6 +294,7 @@ object AiSubtitlePreferences {
         if (targetLanguage != null) editor.putString(KEY_TARGET_LANGUAGE, targetLanguage)
         if (mode != null) editor.putString(KEY_MODE, mode.id)
         if (cloudUploadEnabled != null) editor.putBoolean(KEY_CLOUD_UPLOAD, cloudUploadEnabled)
+        if (jevRecommendationsEnabled != null) editor.putBoolean(KEY_JEV_ENABLED, jevRecommendationsEnabled)
         if (customPrices.isNotEmpty()) {
             val merged = current(context).customPrices.toMutableMap().apply { putAll(customPrices) }
             editor.putString(KEY_CUSTOM_PRICES, merged.entries.joinToString("\n") { (k, v) -> "$k\t${v.first}\t${v.second}" })
@@ -266,6 +302,9 @@ object AiSubtitlePreferences {
         editor.apply()
         for ((p, key) in apiKeys) {
             setApiKey(context, p, key)
+        }
+        if (!typesafeJevApiKey.isNullOrBlank()) {
+            setJevApiKey(context, typesafeJevApiKey)
         }
         reload(context)
     }
