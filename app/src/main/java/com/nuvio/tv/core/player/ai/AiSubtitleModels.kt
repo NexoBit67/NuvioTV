@@ -88,7 +88,7 @@ object AiSubtitleModels {
     private val nonTextRe = Regex("(embed|imagen|veo|tts|whisper|dall-e|image|audio|realtime|moderation|transcribe|sora|aqa|bison|learnlm|robotics|computer-use|decision|search-preview|davinci|babbage|curie|ada)", RegexOption.IGNORE_CASE)
     private val datedSnapshotRe = Regex("-\\d{4}-\\d{2}-\\d{2}$|-\\d{8}$|-\\d{3}$")
     private val versionRankRe = Regex("(?:gemini|gpt|claude-[a-z]+)[-_]?(\\d+)(?:[._-](\\d+))?", RegexOption.IGNORE_CASE)
-    private val openAiChatRe = Regex("^(gpt-|o[134]-|chatgpt-)", RegexOption.IGNORE_CASE)
+    private val openAiChatRe = Regex("^(gpt-|o[1-9](?:$|[-.])|chatgpt-)", RegexOption.IGNORE_CASE)
     private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private fun versionRank(id: String): Long {
@@ -151,9 +151,11 @@ object AiSubtitleModels {
                     if (provider == AiProvider.OPENAI && (!openAiChatRe.containsMatchIn(id) || datedSnapshotRe.containsMatchIn(id))) continue
                     val known = findPreset(provider, id)
                     val pricing = obj["pricing"] as? JsonObject
-                    val inPrice = pricing?.get("prompt")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.times(1_000_000.0)
+                    val inPrice = pricing?.get("prompt")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                        ?.takeIf { it >= 0.0 }?.times(1_000_000.0)
                         ?: known?.inputPerMillion ?: 0.50
-                    val outPrice = pricing?.get("completion")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.times(1_000_000.0)
+                    val outPrice = pricing?.get("completion")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                        ?.takeIf { it >= 0.0 }?.times(1_000_000.0)
                         ?: known?.outputPerMillion ?: 2.0
                     val label = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                         ?: known?.label ?: id
@@ -178,7 +180,7 @@ object AiSubtitleModels {
     fun defaultModelFor(provider: AiProvider): String = presetsFor(provider).firstOrNull()?.id ?: ""
 
     fun findPreset(provider: AiProvider, modelId: String): AiModelPreset? =
-        presets.firstOrNull { it.provider == provider && it.id == modelId }
+        presets.firstOrNull { it.provider == provider && it.id.equals(modelId, ignoreCase = true) }
 
     /** Optional per-model price override resolver wired by [AiSubtitlePreferences]. */
     @Volatile

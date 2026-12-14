@@ -126,8 +126,16 @@ internal fun SubtitleSelectionOverlay(
     val sessionShowOnlyPreferredLanguages = remember(visible) { subtitleStyle.filtersToPreferredLanguages }
     val sessionSelectedInternalIndex = remember(visible) { selectedInternalIndex }
     val sessionInternalTracks = remember(visible) { internalTracks.map(TrackInfo::copy) }
-    val sessionAddonSubtitles = remember(visible, addonSubtitles) { addonSubtitles.map(Subtitle::copy) }
     val sessionSelectedAddonSubtitle = remember(visible) { selectedAddonSubtitle?.copy() }
+    val sessionAddonSubtitles = remember(visible, addonSubtitles, sessionSelectedAddonSubtitle) {
+        val base = addonSubtitles.map(Subtitle::copy)
+        val activeAi = sessionSelectedAddonSubtitle?.takeIf { AiSubtitleSession.isTranslatedSubtitle(it) }
+        if (activeAi != null && base.none { it.id == activeAi.id && it.url == activeAi.url }) {
+            listOf(activeAi.copy()) + base
+        } else {
+            base
+        }
+    }
     val sessionInstalledSubtitleAddonOrder = remember(visible) { installedSubtitleAddonOrder.toList() }
     val sessionIsLoadingAddons = isLoadingAddons
     val sessionSelectedSubtitleLanguageKey = remember(visible) {
@@ -590,7 +598,9 @@ internal fun SubtitleSelectionOverlay(
                             activeRail = OverlayFocusRail.OPTION
                             // AI subtitle translation hook
                             val aiSource = subtitleOptions.firstOrNull { it.id == optionId }?.let { option ->
-                                option.addonSubtitle?.let { AiSubtitleSource.Addon(it) }
+                                option.addonSubtitle
+                                    ?.takeUnless { AiSubtitleSession.isTranslatedSubtitle(it) }
+                                    ?.let { AiSubtitleSource.Addon(it) }
                                     ?: option.internalTrackIndex?.let { index ->
                                         sessionInternalTracks.firstOrNull { it.index == index }
                                             ?.let { AiSubtitleSource.Internal(it) }

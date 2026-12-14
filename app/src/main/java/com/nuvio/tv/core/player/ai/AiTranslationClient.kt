@@ -1,13 +1,16 @@
 package com.nuvio.tv.core.player.ai
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -16,12 +19,17 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
 class AiTranslationException(message: String, val httpCode: Int? = null, cause: Throwable? = null) :
     IOException(message, cause)
@@ -54,13 +62,15 @@ class AiTranslationClient(
         var lastError: Exception? = null
         repeat(MAX_ATTEMPTS) { attempt ->
             try {
-                val raw = complete(config, system, user)
+                val raw = complete(config, system, user, expectJson = true)
                 val parsed = parseTranslationArray(raw)
                 if (parsed.size == request.lines.size) return parsed
-                if (parsed.size > request.lines.size) return parsed.take(request.lines.size)
-                // Pad a short reply with originals rather than failing the whole batch.
-                if (attempt == MAX_ATTEMPTS - 1 && parsed.isNotEmpty()) {
-                    return parsed + request.lines.drop(parsed.size)
+                if (attempt == MAX_ATTEMPTS - 1) {
+                    if (parsed.size > request.lines.size) return parsed.take(request.lines.size)
+                    // Pad a short reply with originals rather than failing the whole batch.
+                    if (parsed.isNotEmpty()) {
+                        return parsed + request.lines.drop(parsed.size)
+                    }
                 }
                 lastError = AiTranslationException("Model returned ${parsed.size}/${request.lines.size} lines")
             } catch (e: AiTranslationException) {
@@ -68,21 +78,32 @@ class AiTranslationClient(
                 val retryable = e.httpCode == null || e.httpCode in RETRYABLE_CODES
                 if (!retryable) throw e
             }
-            delay(RETRY_DELAY_MS * (attempt + 1))
+            if (attempt < MAX_ATTEMPTS - 1) {
+                delay(RETRY_DELAY_MS * (attempt + 1))
+            }
         }
         throw lastError ?: AiTranslationException("Translation failed")
     }
 
-    suspend fun testConnection(config: AiClientConfig): Result<String> = runCatching {
-        val reply = complete(config, "Reply with the single word OK.", "Say OK")
-        reply.trim().take(40)
+    suspend fun testConnection(config: AiClientConfig): Result<String> = try {
+        val reply = complete(config, "Reply with the single word OK.", "Say OK", expectJson = false)
+        Result.success(reply.trim().take(40))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     suspend fun fetchLatestModels(config: AiClientConfig, limit: Int = 4): Result<List<AiModelPreset>> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 val base = config.baseUrl.trimEnd('/')
-                val builder = Request.Builder().url("$base/models").get()
+                val modelsUrl = if (config.provider == AiProvider.GEMINI) {
+                    "$base/models?pageSize=1000"
+                } else {
+                    "$base/models"
+                }
+                val builder = Request.Builder().url(modelsUrl).get()
                 when (config.provider) {
                     AiProvider.GEMINI -> builder.header("x-goog-api-key", config.apiKey)
                     AiProvider.ANTHROPIC -> builder
@@ -90,55 +111,84 @@ class AiTranslationClient(
                         .header("anthropic-version", "2023-06-01")
                     else -> builder.header("Authorization", "Bearer ${config.apiKey}")
                 }
-                val body = httpClient.newCall(builder.build()).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        throw AiTranslationException("HTTP ${resp.code}: ${extractErrorMessage(text)}", resp.code)
-                    }
-                    text
+                val (code, text) = executeHttp(builder.build())
+                if (code !in 200..299) {
+                    throw AiTranslationException("HTTP $code: ${extractErrorMessage(text)}", code)
                 }
-                val models = AiSubtitleModels.selectTopLatestModels(config.provider, body, limit)
+                val models = AiSubtitleModels.selectTopLatestModels(config.provider, text, limit)
                 if (models.isEmpty()) throw AiTranslationException("No compatible text models returned")
-                models
+                Result.success(models)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Result.failure(e)
             }
         }
 
-    private suspend fun complete(config: AiClientConfig, system: String, user: String): String =
+    private suspend fun executeHttp(request: Request): Pair<Int, String> =
+        suspendCancellableCoroutine { cont ->
+            val call = httpClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { resp ->
+                            val text = resp.body?.string().orEmpty()
+                            if (cont.isActive) cont.resumeWith(Result.success(resp.code to text))
+                        }
+                    } catch (e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+                }
+            })
+        }
+
+    private suspend fun complete(
+        config: AiClientConfig,
+        system: String,
+        user: String,
+        expectJson: Boolean = true,
+    ): String =
         withContext(Dispatchers.IO) {
             val useTemperature = supportsCustomTemperature(config.modelId)
             try {
-                executeComplete(config, system, user, includeTemperature = useTemperature)
+                executeComplete(config, system, user, includeTemperature = useTemperature, expectJson = expectJson)
             } catch (e: AiTranslationException) {
                 if (useTemperature && isUnsupportedTemperatureError(e)) {
-                    executeComplete(config, system, user, includeTemperature = false)
+                    executeComplete(config, system, user, includeTemperature = false, expectJson = expectJson)
                 } else {
                     throw e
                 }
             }
         }
 
-    private fun executeComplete(
+    private suspend fun executeComplete(
         config: AiClientConfig,
         system: String,
         user: String,
-        includeTemperature: Boolean
+        includeTemperature: Boolean,
+        expectJson: Boolean,
     ): String {
         val request = when (config.provider) {
-            AiProvider.GEMINI -> geminiRequest(config, system, user, includeTemperature)
+            AiProvider.GEMINI -> geminiRequest(config, system, user, includeTemperature, expectJson)
             AiProvider.ANTHROPIC -> anthropicRequest(config, system, user, includeTemperature)
             AiProvider.OPENAI, AiProvider.OPENROUTER, AiProvider.CUSTOM -> openAiRequest(config, system, user, includeTemperature)
         }
         val body = try {
-            httpClient.newCall(request).execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    throw AiTranslationException(
-                        "HTTP ${response.code}: ${extractErrorMessage(text)}",
-                        httpCode = response.code
-                    )
-                }
-                text
+            val (code, text) = executeHttp(request)
+            if (code !in 200..299) {
+                throw AiTranslationException(
+                    "HTTP $code: ${extractErrorMessage(text)}",
+                    httpCode = code
+                )
             }
+            text
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: AiTranslationException) {
             throw e
         } catch (e: IOException) {
@@ -151,7 +201,8 @@ class AiTranslationClient(
         config: AiClientConfig,
         system: String,
         user: String,
-        includeTemperature: Boolean
+        includeTemperature: Boolean,
+        expectJson: Boolean,
     ): Request {
         val payload = buildJsonObject {
             putJsonObject("systemInstruction") {
@@ -163,14 +214,17 @@ class AiTranslationClient(
                     putJsonArray("parts") { add(buildJsonObject { put("text", user) }) }
                 })
             }
-            putJsonObject("generationConfig") {
-                if (includeTemperature) put("temperature", 0.2)
-                put("responseMimeType", "application/json")
+            if (includeTemperature || expectJson) {
+                putJsonObject("generationConfig") {
+                    if (includeTemperature) put("temperature", 0.2)
+                    if (expectJson) put("responseMimeType", "application/json")
+                }
             }
         }
         val base = config.baseUrl.trimEnd('/')
+        val cleanModelId = config.modelId.trim().removePrefix("models/")
         return Request.Builder()
-            .url("$base/models/${config.modelId}:generateContent")
+            .url("$base/models/$cleanModelId:generateContent")
             .header("x-goog-api-key", config.apiKey)
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
@@ -236,11 +290,13 @@ class AiTranslationClient(
             when (provider) {
                 AiProvider.GEMINI -> root["candidates"]!!.jsonArray[0].jsonObject["content"]!!
                     .jsonObject["parts"]!!.jsonArray
+                    .filter { it.jsonObject["thought"]?.jsonPrimitive?.booleanOrNull != true }
                     .joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
                 AiProvider.ANTHROPIC -> root["content"]!!.jsonArray
+                    .filter { it.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "text" }
                     .joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
                 else -> root["choices"]!!.jsonArray[0].jsonObject["message"]!!
-                    .jsonObject["content"]!!.jsonPrimitive.content
+                    .jsonObject["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
             }
         } catch (e: Exception) {
             throw AiTranslationException("Unexpected response format", cause = e)
@@ -264,10 +320,10 @@ class AiTranslationClient(
         private const val MAX_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 1_200L
         private val RETRYABLE_CODES = setOf(408, 429, 500, 502, 503, 504, 529)
-        private val FIXED_TEMPERATURE_PREFIXES = listOf("gpt-5", "o1", "o3", "o4")
+        private val FIXED_TEMPERATURE_PREFIXES = listOf("gpt-5", "gpt-6", "o1", "o3", "o4")
 
         internal fun supportsCustomTemperature(modelId: String): Boolean {
-            val normalized = modelId.trim().lowercase()
+            val normalized = modelId.trim().lowercase(Locale.ROOT)
             if (normalized.isEmpty()) return true
             val bare = normalized.substringAfterLast('/')
             return FIXED_TEMPERATURE_PREFIXES.none { prefix ->

@@ -4,6 +4,7 @@ package com.nuvio.tv.ui.screens.player
 
 import android.util.Log
 import androidx.media3.common.C
+import com.nuvio.tv.R
 import com.nuvio.tv.core.player.ai.AiBatchPlanner
 import com.nuvio.tv.core.player.ai.AiClientConfig
 import com.nuvio.tv.core.player.ai.AiCostEstimator
@@ -19,6 +20,7 @@ import com.nuvio.tv.core.player.ai.AiTranslationClient
 import com.nuvio.tv.core.player.ai.AiTranslationMode
 import com.nuvio.tv.core.player.ai.AiTranslationRequest
 import com.nuvio.tv.domain.model.Subtitle
+import com.nuvio.tv.ui.screens.player.autosync.AutoSyncSubtitleCueParser
 import com.nuvio.tv.ui.screens.player.autosync.EmbeddedSubtitleCueStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +34,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 /** What the user long-pressed in the subtitle picker. */
 internal sealed class AiSubtitleSource {
@@ -65,6 +68,13 @@ internal data class AiTranslationPlan(
     val cachedCues: Int,
     val estimate: AiCostEstimator.Estimate,
     val isApproximate: Boolean,
+    val contentId: String?,
+    val contentType: String?,
+    val season: Int?,
+    val episode: Int?,
+    val contentName: String?,
+    val episodeTitle: String?,
+    val streamUrl: String,
 )
 
 internal sealed class AiAnalyzeResult {
@@ -92,6 +102,7 @@ internal object AiSubtitleSession {
     @Volatile internal var job: Job? = null
     @Volatile internal var syntheticUrl: String? = null
     @Volatile internal var mpvTrackId: Int? = null
+    @Volatile internal var mpvTempDir: File? = null
     private var counter = 0
 
     fun nextSessionId(): Int = ++counter
@@ -104,6 +115,9 @@ internal object AiSubtitleSession {
         syntheticUrl = null
         mpvTrackId = null
         _status.value = null
+        mpvTempDir?.let { dir ->
+            runCatching { cleanupMpvAiTempFiles(dir, keepName = null) }
+        }
     }
 
     fun isTranslatedSubtitle(subtitle: Subtitle?): Boolean =
@@ -118,8 +132,14 @@ private val aiClient by lazy { AiTranslationClient() }
 private val BITMAP_CODEC_MARKERS = listOf("pgs", "hdmv", "vobsub", "dvd_sub", "dvdsub", "dvb", "bitmap", "image")
 
 internal fun TrackInfo.isBitmapSubtitle(): Boolean {
-    val haystack = "${codec.orEmpty()} ${name}".lowercase()
+    val haystack = "${codec.orEmpty()} ${name}".lowercase(Locale.ROOT)
     return BITMAP_CODEC_MARKERS.any { haystack.contains(it) }
+}
+
+private fun cleanupMpvAiTempFiles(dir: File, keepName: String?) {
+    dir.listFiles { f ->
+        f.name.startsWith("ai_ai-") && (f.name.endsWith(".srt") || f.name.endsWith(".srt.tmp")) && f.name != keepName
+    }.orEmpty().forEach { it.delete() }
 }
 
 /** Loads the source cues, subtracts cached translations and estimates the cost. */
@@ -173,6 +193,13 @@ internal suspend fun PlayerRuntimeController.analyzeAiSubtitleTranslation(
         }
     }
     val estimate = AiCostEstimator.estimate(estimateTexts, settings.provider, settings.modelId, target.code)
+    val capturedStreamUrl = currentStreamUrl
+    val capturedContentId = contentId
+    val capturedContentType = contentType
+    val capturedSeason = currentSeason
+    val capturedEpisode = currentEpisode
+    val capturedContentName = _uiState.value.contentName ?: contentName
+    val capturedEpisodeTitle = currentEpisodeTitle ?: _uiState.value.currentEpisodeTitle
     return AiAnalyzeResult.Ready(
         AiTranslationPlan(
             source = source,
@@ -188,6 +215,13 @@ internal suspend fun PlayerRuntimeController.analyzeAiSubtitleTranslation(
             cachedCues = cues.count { cached[it.key] != null },
             estimate = estimate,
             isApproximate = approximate,
+            contentId = capturedContentId,
+            contentType = capturedContentType,
+            season = capturedSeason,
+            episode = capturedEpisode,
+            contentName = capturedContentName,
+            episodeTitle = capturedEpisodeTitle,
+            streamUrl = capturedStreamUrl,
         )
     )
 }
@@ -195,7 +229,9 @@ internal suspend fun PlayerRuntimeController.analyzeAiSubtitleTranslation(
 private suspend fun PlayerRuntimeController.loadAddonCues(subtitle: Subtitle): List<AiSourceCue> {
     val raw = downloadSubtitleBody(subtitle.url, subtitle.lang, subtitle.headers)
     return withContext(Dispatchers.Default) {
-        PlayerSubtitleCueParser.parseFromText(raw, subtitle.url).toAiCues()
+        val parsed = AutoSyncSubtitleCueParser.parse(raw, subtitle.url)
+            .ifEmpty { PlayerSubtitleCueParser.parseFromText(raw, subtitle.url) }
+        parsed.toAiCues()
     }
 }
 
@@ -216,7 +252,7 @@ private fun List<SubtitleSyncCue>.toAiCues(): List<AiSourceCue> =
     asSequence()
         .map { AiSourceCue(it.startTimeMs, it.endTimeMs.coerceAtLeast(it.startTimeMs + 1), AiBatchPlanner.cleanCueText(it.text)) }
         .filter { it.text.isNotBlank() }
-        .distinctBy { it.key + it.text }
+        .distinctBy { "${it.startMs}:${it.endMs}:${it.text}" }
         .sortedBy { it.startMs }
         .toList()
 
@@ -224,13 +260,25 @@ private fun List<SubtitleSyncCue>.toAiCues(): List<AiSourceCue> =
 internal fun PlayerRuntimeController.startAiSubtitleTranslation(plan: AiTranslationPlan) {
     AiSubtitleSession.stop()
     val settings = AiSubtitlePreferences.current(context)
-    val apiKey = AiSubtitlePreferences.getApiKey(context, settings.provider)
-    if (apiKey.isNullOrBlank()) return
+    val apiKey = AiSubtitlePreferences.getApiKey(context, plan.provider)
+    val baseUrl = if (plan.provider == AiProvider.CUSTOM) settings.customBaseUrl else plan.provider.defaultBaseUrl
+    if (apiKey.isNullOrBlank() || baseUrl.isBlank()) {
+        AiSubtitleSession.update {
+            AiSubtitleStatus(
+                sourceIdentity = plan.sourceIdentity,
+                translated = 0,
+                total = plan.totalCues,
+                running = false,
+                error = context.getString(R.string.ai_sub_api_key_unreadable),
+            )
+        }
+        return
+    }
     val config = AiClientConfig(
         provider = plan.provider,
         apiKey = apiKey,
         modelId = plan.modelId,
-        baseUrl = AiSubtitlePreferences.baseUrlFor(settings),
+        baseUrl = baseUrl,
     )
     val sessionId = AiSubtitleSession.nextSessionId()
     val syntheticUrl = "${AiSubtitleSession.SYNTHETIC_SCHEME}${plan.cacheKey}-$sessionId.srt"
@@ -243,16 +291,25 @@ internal fun PlayerRuntimeController.startAiSubtitleTranslation(plan: AiTranslat
         label = "AI · ${plan.target.nativeName}",
     )
     AiSubtitleSession.syntheticUrl = syntheticUrl
+    val subtitlesDir = File(context.cacheDir, "subtitles")
+    AiSubtitleSession.mpvTempDir = subtitlesDir
     val cache = AiSubtitleCache(context)
-    val titleHint = listOfNotNull(_uiState.value.contentName, _uiState.value.title.takeIf { it.isNotBlank() })
-        .joinToString(" – ")
+    val titleHint = listOfNotNull(
+        plan.contentName?.takeIf { it.isNotBlank() },
+        plan.episodeTitle?.takeIf { it.isNotBlank() } ?: _uiState.value.title.takeIf { it.isNotBlank() }
+    ).distinct().joinToString(" – ")
 
     AiSubtitleSession.job = scope.launch {
+        withContext(Dispatchers.IO) {
+            runCatching { cleanupMpvAiTempFiles(subtitlesDir, keepName = null) }
+        }
         val translated = withContext(Dispatchers.IO) { cache.load(plan.cacheKey) }
         var cues = plan.cues
         var published = false
         var lastPublishAt = 0L
         var dirty = false
+        var lastUploadedCount = 0
+        var cloudUploadJob: Job? = null
 
         fun publishStatus(running: Boolean, error: String? = null) {
             val total = if (plan.isLiveEmbedded) plan.totalCues.coerceAtLeast(cues.size) else cues.size
@@ -271,22 +328,26 @@ internal fun PlayerRuntimeController.startAiSubtitleTranslation(plan: AiTranslat
         }
 
         fun stillSelected(): Boolean =
-            !published || _uiState.value.selectedAddonSubtitle?.url == syntheticUrl
+            currentStreamUrl == plan.streamUrl &&
+                (!published || _uiState.value.selectedAddonSubtitle?.url == syntheticUrl)
 
         fun triggerCloudUpload() {
             val snapshotCues = cues
             val snapshotTranslated = translated.toMap()
-            if (snapshotTranslated.isEmpty()) return
+            if (snapshotTranslated.isEmpty() || snapshotTranslated.size <= lastUploadedCount) return
+            lastUploadedCount = snapshotTranslated.size
             val total = if (plan.isLiveEmbedded) plan.totalCues.coerceAtLeast(snapshotCues.size) else snapshotCues.size
-            scope.launch {
+            val previousJob = cloudUploadJob
+            cloudUploadJob = scope.launch {
+                previousJob?.join()
                 AiSubtitleCloudUploader.uploadIfEnabled(
                     context = context,
-                    mediaId = contentId,
-                    contentType = contentType,
-                    season = currentSeason,
-                    episode = currentEpisode,
+                    mediaId = plan.contentId,
+                    contentType = plan.contentType,
+                    season = plan.season,
+                    episode = plan.episode,
                     targetLanguage = plan.target,
-                    sourceKey = plan.cacheKey,
+                    sourceKey = plan.sourceIdentity,
                     modelId = plan.modelId,
                     title = titleHint,
                     cues = snapshotCues,
@@ -296,68 +357,71 @@ internal fun PlayerRuntimeController.startAiSubtitleTranslation(plan: AiTranslat
             }
         }
 
-        publishStatus(running = true)
-        if (translated.isNotEmpty()) publish(force = true)
-
-        var lastUploadedCount = 0
-        var consecutiveErrors = 0
-        while (isActive && stillSelected()) {
-            if (plan.isLiveEmbedded) {
-                val fresh = loadEmbeddedCues(plan.source.let { (it as AiSubtitleSource.Internal).track })
-                if (fresh.size > cues.size) cues = (cues + fresh).distinctBy { it.key }.sortedBy { it.startMs }
-            }
-            val positionMs = currentPlaybackPositionMs() ?: 0L
-            val isDone: (Int) -> Boolean = { translated[cues[it].key] != null }
-            val batches = AiBatchPlanner.plan(cues, isDone, positionMs, plan.mode)
-            val nextBatch = batches.firstOrNull()
-            val shouldWait = nextBatch == null || (
-                plan.mode == AiTranslationMode.WINDOWED &&
-                    cues[nextBatch.indices.first()].startMs > positionMs + WINDOW_PREFETCH_MS
-                )
-            if (shouldWait) {
-                if (dirty) publish(force = true)
-                if (translated.size > lastUploadedCount) {
-                    lastUploadedCount = translated.size
-                    triggerCloudUpload()
-                }
-                if (!plan.isLiveEmbedded && plan.mode == AiTranslationMode.FULL && nextBatch == null) {
-                    publishStatus(running = false)
-                    break
-                }
-                publishStatus(running = false)
-                delay(IDLE_POLL_MS)
-                continue
-            }
+        try {
             publishStatus(running = true)
-            try {
-                val lines = nextBatch!!.indices.map { cues[it].text }
-                val context = nextBatch.contextIndices.map { cues[it].text }
-                val result = aiClient.translate(
-                    config,
-                    AiTranslationRequest(lines, context, plan.target, plan.source.languageHint, titleHint)
-                )
-                nextBatch.indices.forEachIndexed { i, cueIndex ->
-                    val text = result.getOrNull(i)?.trim().orEmpty()
-                    translated[cues[cueIndex].key] = text.ifBlank { cues[cueIndex].text }
+            if (translated.isNotEmpty() && stillSelected()) publish(force = true)
+
+            var consecutiveErrors = 0
+            while (isActive && stillSelected()) {
+                if (plan.isLiveEmbedded) {
+                    val fresh = loadEmbeddedCues((plan.source as AiSubtitleSource.Internal).track)
+                    val existingKeys = cues.mapTo(HashSet(cues.size)) { it.key }
+                    if (fresh.any { it.key !in existingKeys }) {
+                        cues = (cues + fresh).distinctBy { it.key }.sortedBy { it.startMs }
+                    }
                 }
-                consecutiveErrors = 0
-                withContext(Dispatchers.IO) {
-                    runCatching { cache.save(plan.cacheKey, plan.target.code, plan.modelId, translated) }
+                val positionMs = currentPlaybackPositionMs() ?: 0L
+                val isDone: (Int) -> Boolean = { translated[cues[it].key] != null }
+                val batches = AiBatchPlanner.plan(cues, isDone, positionMs, plan.mode)
+                val nextBatch = batches.firstOrNull()
+                val shouldWait = nextBatch == null || (
+                    plan.mode == AiTranslationMode.WINDOWED &&
+                        cues[nextBatch.indices.first()].startMs > positionMs + WINDOW_PREFETCH_MS
+                    )
+                if (shouldWait) {
+                    if (dirty && stillSelected()) publish(force = true)
+                    triggerCloudUpload()
+                    if (!plan.isLiveEmbedded && plan.mode == AiTranslationMode.FULL && nextBatch == null) {
+                        publishStatus(running = false)
+                        break
+                    }
+                    publishStatus(running = false)
+                    delay(IDLE_POLL_MS)
+                    continue
                 }
-                if (!stillSelected()) break
-                publish(force = false)
                 publishStatus(running = true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                consecutiveErrors++
-                Log.w(AI_TAG, "AI translation batch failed: ${e.message}")
-                publishStatus(running = consecutiveErrors < MAX_CONSECUTIVE_ERRORS, error = e.message)
-                if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) break
-                delay(ERROR_BACKOFF_MS * consecutiveErrors)
+                try {
+                    val lines = nextBatch!!.indices.map { cues[it].text }
+                    val contextLines = nextBatch.contextIndices.map { cues[it].text }
+                    val result = aiClient.translate(
+                        config,
+                        AiTranslationRequest(lines, contextLines, plan.target, plan.source.languageHint, titleHint)
+                    )
+                    nextBatch.indices.forEachIndexed { i, cueIndex ->
+                        val text = result.getOrNull(i)?.trim().orEmpty()
+                        translated[cues[cueIndex].key] = text.ifBlank { cues[cueIndex].text }
+                    }
+                    consecutiveErrors = 0
+                    withContext(Dispatchers.IO) {
+                        runCatching { cache.save(plan.cacheKey, plan.target.code, plan.modelId, translated) }
+                    }
+                    if (!stillSelected()) break
+                    publish(force = false)
+                    publishStatus(running = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    consecutiveErrors++
+                    Log.w(AI_TAG, "AI translation batch failed: ${e.message}")
+                    publishStatus(running = consecutiveErrors < MAX_CONSECUTIVE_ERRORS, error = e.message)
+                    if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) break
+                    delay(ERROR_BACKOFF_MS * consecutiveErrors)
+                }
             }
+            if (dirty && stillSelected()) publish(force = true)
+        } finally {
+            triggerCloudUpload()
         }
-        if (dirty && stillSelected()) publish(force = true)
     }
 }
 
@@ -373,8 +437,19 @@ private suspend fun PlayerRuntimeController.applyAiTranslatedSubtitle(
         val srt = AiBatchPlanner.buildSrt(cues, translated) { AiRtlFormatter.format(it, targetCode) }
         val path = withContext(Dispatchers.IO) {
             val dir = File(context.cacheDir, "subtitles").also { it.mkdirs() }
-            val file = File(dir, "ai_${synthetic.id}.srt")
-            file.writeText(srt, Charsets.UTF_8)
+            AiSubtitleSession.mpvTempDir = dir
+            val fileName = "ai_${synthetic.id}.srt"
+            cleanupMpvAiTempFiles(dir, keepName = fileName)
+            val tmp = File(dir, "$fileName.tmp")
+            val file = File(dir, fileName)
+            tmp.writeText(srt, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            }
             file.absolutePath
         }
         val view = mpvView ?: return false
@@ -392,6 +467,8 @@ private suspend fun PlayerRuntimeController.applyAiTranslatedSubtitle(
     }
 
     val srt = AiBatchPlanner.buildSrt(cues, translated)
+    val parsed = withContext(Dispatchers.Default) { parseSidecarTimedCuesRobust(srt, synthetic.url).cues }
+    if (parsed.isEmpty()) return false
     if (firstTime) {
         stopSidecarAddonSubtitle(clearView = true)
         _exoPlayer?.let { player ->
@@ -401,10 +478,8 @@ private suspend fun PlayerRuntimeController.applyAiTranslatedSubtitle(
                 .build()
         }
         _uiState.update { it.copy(selectedAddonSubtitle = synthetic, selectedSubtitleTrackIndex = -1) }
-        return startSidecarAddonSubtitle(synthetic, rawBodyLoader = { srt })
+        return startSidecarAddonSubtitle(synthetic, preParsedCues = parsed)
     }
-    val parsed = withContext(Dispatchers.Default) { parseSidecarTimedCuesRobust(srt, synthetic.url).cues }
-    if (parsed.isEmpty()) return false
     return commitPreparedSidecarSubtitle(
         expectedCurrentUrl = synthetic.url,
         newUrl = synthetic.url,

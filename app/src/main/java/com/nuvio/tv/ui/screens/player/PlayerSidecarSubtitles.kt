@@ -118,8 +118,10 @@ internal fun PlayerRuntimeController.stopSidecarAddonSubtitle(clearView: Boolean
 internal fun PlayerRuntimeController.startSidecarAddonSubtitle(
     subtitle: Subtitle,
     rawBodyLoader: (suspend () -> String)? = null,
+    preParsedCues: List<CuesWithTiming>? = null,
 ): Boolean {
     if (!canAttachAddonSubtitleViaSidecar(subtitle)) return false
+    if (preParsedCues != null && preParsedCues.isEmpty()) return false
 
     val subtitleKey = subtitle.url
     val urlMimeHint = PlayerSubtitleUtils.mimeTypeFromUrl(subtitle.url)
@@ -130,13 +132,24 @@ internal fun PlayerRuntimeController.startSidecarAddonSubtitle(
     AutoSyncSyncedSubtitle.clear() // AutoSync hook
     activeSidecarSubtitleKey = subtitleKey
     lastSidecarCueSignature = null
-    sidecarTimedCues = emptyList()
+    sidecarTimedCues = preParsedCues ?: emptyList()
     postToSubtitleView { view ->
         view.setTag(R.id.player_view_sidecar_generation_tag, subtitleKey)
-        showSidecarCues(view, emptyList())
+        if (preParsedCues == null) showSidecarCues(view, emptyList())
     }
     fun isCurrent() =
         activeSidecarSubtitleKey == subtitleKey && activeSidecarGeneration == generation
+
+    if (preParsedCues != null) {
+        renderSidecarCuesAtCurrentPosition()
+        sidecarSubtitleJob = scope.launch {
+            while (isActive && isCurrent()) {
+                renderSidecarCuesAtCurrentPosition()
+                delay(SIDECAR_RENDER_INTERVAL_MS)
+            }
+        }
+        return true
+    }
 
     sidecarSubtitleJob = scope.launch {
         try {

@@ -2,11 +2,16 @@ package com.nuvio.tv.core.player.ai
 
 import com.nuvio.tv.core.server.AiConfigQrServer
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -14,6 +19,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 class AiSubtitleTranslationTest {
 
@@ -185,6 +191,186 @@ class AiSubtitleTranslationTest {
             assertEquals(404, reuse.responseCode)
         } finally {
             server?.stop()
+        }
+    }
+
+    @Test
+    fun srtTime_usesAsciiDigitsUnderArabicLocale() {
+        val prev = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale("ar", "EG"))
+            val formatted = AiBatchPlanner.srtTime(3_723_456L)
+            assertEquals("01:02:03,456", formatted)
+            assertTrue(formatted.all { it.code < 128 })
+        } finally {
+            Locale.setDefault(prev)
+        }
+    }
+
+    @Test
+    fun encryptedVault_pbkdf2FallbackMatchesAndRoundtripsEnvelope() {
+        val salt = ByteArray(16) { (it + 1).toByte() }
+        val derived = AiSubtitleEncryptedVault.deriveKey("test-pin-1234", salt, 10_000)
+        val fallback = AiSubtitleEncryptedVault.pbkdf2HmacSha256(
+            "test-pin-1234".toByteArray(Charsets.UTF_8),
+            salt,
+            10_000,
+            32
+        )
+        assertEquals(32, fallback.size)
+        assertArrayEquals(derived, fallback)
+
+        val secret = """{"provider":"gemini","apiKeys":{"gemini":"AIzaTest123"}}"""
+        val envelope = AiSubtitleEncryptedVault.encryptEnvelope(secret, "my-pin-9876", iterations = 10_000)
+        val restored = AiSubtitleEncryptedVault.decryptEnvelope(envelope, "my-pin-9876")
+        assertEquals(secret, restored)
+
+        // Reject unsupported alg
+        val badAlg = buildJsonObject {
+            envelope.forEach { (k, v) -> put(k, v) }
+            put("alg", JsonPrimitive("AES-128-CBC"))
+        }
+        assertTrue(runCatching { AiSubtitleEncryptedVault.decryptEnvelope(badAlg, "my-pin-9876") }.isFailure)
+
+        // Reject out-of-range iterations instead of silently clamping
+        val badIter = buildJsonObject {
+            envelope.forEach { (k, v) -> put(k, v) }
+            put("iter", JsonPrimitive(100))
+        }
+        assertTrue(runCatching { AiSubtitleEncryptedVault.decryptEnvelope(badIter, "my-pin-9876") }.isFailure)
+
+        // Reject invalid IV length
+        val badIv = buildJsonObject {
+            envelope.forEach { (k, v) -> put(k, v) }
+            put("iv", JsonPrimitive("AQID")) // 3 bytes != 12
+        }
+        assertTrue(runCatching { AiSubtitleEncryptedVault.decryptEnvelope(badIv, "my-pin-9876") }.isFailure)
+    }
+
+    @Test
+    fun selectTopLatestModels_rejectsNegativeOpenRouterPricesAndKeepsBareOSeries() {
+        val openRouterJson = """
+            {
+              "data": [
+                {
+                  "id": "openrouter/auto",
+                  "name": "Auto Router",
+                  "created": 1750000000,
+                  "pricing": {"prompt": "-1", "completion": "-1"}
+                },
+                {
+                  "id": "google/gemini-2.5-flash",
+                  "name": "Gemini 2.5 Flash",
+                  "created": 1749000000,
+                  "pricing": {"prompt": "0.0000003", "completion": "0.0000025"}
+                }
+              ]
+            }
+        """.trimIndent()
+        val orModels = AiSubtitleModels.selectTopLatestModels(AiProvider.OPENROUTER, openRouterJson, limit = 10)
+        val auto = orModels.first { it.id == "openrouter/auto" }
+        assertTrue(auto.inputPerMillion >= 0.0)
+        assertTrue(auto.outputPerMillion >= 0.0)
+        assertEquals(0.50, auto.inputPerMillion, 0.0001)
+        assertEquals(2.0, auto.outputPerMillion, 0.0001)
+
+        val openAiJson = """
+            {
+              "data": [
+                {"id": "o1", "created": 1740000001},
+                {"id": "o3", "created": 1740000002},
+                {"id": "o4-mini", "created": 1740000003},
+                {"id": "o4", "created": 1740000004},
+                {"id": "gpt-6", "created": 1740000005},
+                {"id": "whisper-1", "created": 1740000006}
+              ]
+            }
+        """.trimIndent()
+        val oaiModels = AiSubtitleModels.selectTopLatestModels(AiProvider.OPENAI, openAiJson, limit = 10)
+        val ids = oaiModels.map { it.id }.toSet()
+        assertTrue("o1" in ids)
+        assertTrue("o3" in ids)
+        assertTrue("o4" in ids)
+        assertTrue("o4-mini" in ids)
+        assertTrue("gpt-6" in ids)
+        assertFalse("whisper-1" in ids)
+        assertFalse(AiTranslationClient.supportsCustomTemperature("gpt-6"))
+        assertFalse(AiTranslationClient.supportsCustomTemperature("gpt-6-mini"))
+    }
+
+    @Test
+    fun simultaneousCues_preserveDistinctKeysAndSrtEntries() {
+        val cueA = AiSourceCue(startMs = 5_000L, endMs = 8_000L, text = "Speaker A")
+        val cueB = AiSourceCue(startMs = 5_000L, endMs = 8_000L, text = "Speaker B")
+        assertNotEquals(cueA.key, cueB.key)
+
+        val translated = mapOf(
+            cueA.key to "דובר א",
+            cueB.key to "דובר ב",
+        )
+        val srt = AiBatchPlanner.buildSrt(listOf(cueA, cueB), translated)
+        assertTrue(srt.contains("דובר א"))
+        assertTrue(srt.contains("דובר ב"))
+    }
+
+    @Test
+    fun translationClient_filtersGeminiThoughtsAndAnthropicNonTextAndTestConnectionSkipsJsonMime() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            val client = AiTranslationClient(OkHttpClient())
+            val target = AiSubtitleModels.resolveTargetLanguage("he", null)
+            val req = AiTranslationRequest(
+                lines = listOf("Hi"),
+                contextLines = emptyList(),
+                targetLanguage = target,
+                sourceLanguageHint = "en",
+                titleHint = null,
+            )
+
+            // Gemini thinking part + models/ prefix stripping
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"candidates":[{"content":{"parts":[{"thought":true,"text":"thinking..."},{"text":"[\"היי\"]"}]}}]}"""
+                )
+            )
+            val gemOut = client.translate(
+                AiClientConfig(AiProvider.GEMINI, "k", "models/gemini-2.5-flash", baseUrl),
+                req
+            )
+            assertEquals(listOf("היי"), gemOut)
+            val gemReq = server.takeRequest()
+            assertTrue(gemReq.path!!.endsWith("/models/gemini-2.5-flash:generateContent"))
+            assertFalse(gemReq.path!!.contains("models/models/"))
+
+            // Gemini testConnection does not send responseMimeType=application/json
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}"""
+                )
+            )
+            val testRes = client.testConnection(
+                AiClientConfig(AiProvider.GEMINI, "k", "gemini-2.5-flash", baseUrl)
+            )
+            assertTrue(testRes.isSuccess)
+            assertEquals("OK", testRes.getOrNull())
+            val testReq = server.takeRequest()
+            assertFalse(testReq.body.readUtf8().contains("application/json"))
+
+            // Anthropic thinking block filtered out
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"content":[{"type":"thinking","thinking":"hmm","text":"wrong"},{"type":"text","text":"[\"היי\"]"}]}"""
+                )
+            )
+            val antOut = client.translate(
+                AiClientConfig(AiProvider.ANTHROPIC, "k", "claude-sonnet-4-5", baseUrl),
+                req
+            )
+            assertEquals(listOf("היי"), antOut)
+        } finally {
+            server.shutdown()
         }
     }
 }

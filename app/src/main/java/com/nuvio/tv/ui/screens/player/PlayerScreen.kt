@@ -2181,7 +2181,10 @@ fun PlayerScreen(
                     viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay)
                     viewModel.controller.startAiSubtitleTranslation(plan)
                 },
-                onDisableSubtitles = { viewModel.onEvent(PlayerEvent.OnDisableSubtitles) },
+                onDisableSubtitles = {
+                    viewModel.onEvent(PlayerEvent.OnDisableSubtitles)
+                    viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay)
+                },
                 onDismiss = { pendingAiSubtitleRequest = null },
             )
         }

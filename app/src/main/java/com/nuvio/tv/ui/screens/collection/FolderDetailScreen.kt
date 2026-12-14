@@ -815,18 +815,16 @@ private fun RowsContent(
         contentPadding = PaddingValues(top = NuvioTheme.spacing.lg, bottom = NuvioTheme.spacing.xxxl),
         verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xxl)
     ) {
+        val usedRowKeys = HashSet<String>(sourceTabs.size)
         sourceTabs.forEachIndexed { index, tab ->
-            // Compute rowKey early so we can use it as item key for focus restoration
+            // Compute stable rowKey without index shifting so prepending rows preserves focus & scroll
             val catalogRow = tab.catalogRow
-            val rowKey = if (catalogRow != null) {
-                catalogRow.key()
-            } else {
-                "row_${index}_${tab.label}"
-            }
-            item(key = "${rowKey}_$index") {
+            val baseRowKey = catalogRow?.key() ?: "row_${tab.label}_${tab.rawType}"
+            val rowKey = if (usedRowKeys.add(baseRowKey)) baseRowKey else "${baseRowKey}_$index"
+            item(key = rowKey) {
                 val folderContext = LocalContext.current
                 val localizedTypeLabel = remember(tab.rawType, folderContext) {
-                    localizedContentType(folderContext, tab.rawType)
+                    if (tab.rawType.equals("mixed", ignoreCase = true)) "" else localizedContentType(folderContext, tab.rawType)
                 }
                 val rowTitle = remember(tab.label, localizedTypeLabel, uiState.catalogTypeSuffixEnabled) {
                     if (uiState.catalogTypeSuffixEnabled && tab.label != tab.typeLabel && localizedTypeLabel.isNotEmpty()) {
@@ -907,7 +905,8 @@ private fun RowsContent(
                             seeAllLabel = loadMoreLabel,
                             showPosterLabels = true,
                             showAddonName = false,
-                            showCatalogTypeSuffix = uiState.catalogTypeSuffixEnabled,
+                            showCatalogTypeSuffix = uiState.catalogTypeSuffixEnabled &&
+                                !catalogRow.rawType.equals("mixed", ignoreCase = true),
                             isItemWatched = isItemWatched,
                             onItemFocus = onItemFocus,
                             listState = listState,
@@ -917,7 +916,7 @@ private fun RowsContent(
                             focusedItemIndex = when {
                                 focusState.hasSavedFocus && focusState.focusedRowKey == rowKey ->
                                     focusState.focusedItemIndex
-                                !focusState.hasSavedFocus && index == 0 -> 0
+                                !focusState.hasSavedFocus && currentFocusedRowKey.value == null && index == 0 -> 0
                                 else -> -1
                             },
                             restorerFocusedIndex = rowFocusedItemIndex[rowKey]

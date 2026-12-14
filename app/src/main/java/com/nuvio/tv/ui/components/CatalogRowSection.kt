@@ -270,8 +270,12 @@ fun CatalogRowSection(
 
     val catalogContext = LocalContext.current
     val typeLabel = remember(catalogRow.rawType, catalogRow.apiType, catalogContext) {
-        val raw = catalogRow.rawType.takeIf { it.isNotBlank() } ?: catalogRow.apiType
-        localizedContentType(catalogContext, raw)
+        if (catalogRow.rawType.equals("mixed", ignoreCase = true)) {
+            ""
+        } else {
+            val raw = catalogRow.rawType.takeIf { it.isNotBlank() } ?: catalogRow.apiType
+            localizedContentType(catalogContext, raw)
+        }
     }
     val catalogTitle = remember(catalogRow.catalogName, typeLabel, showCatalogTypeSuffix) {
         val formattedName = catalogRow.catalogName.replaceFirstChar { it.uppercase() }

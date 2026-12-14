@@ -201,6 +201,7 @@ private fun PlayerRuntimeController.publishStreamSidecarSubtitlesWithoutAddonFet
 }
 
 internal fun PlayerRuntimeController.refreshSubtitlesForCurrentEpisode() {
+    AiSubtitleSession.stop()
     val keepDisabled = subtitleDisabledByPersistedPreference ||
         (rememberedTrackPreference?.subtitle == PlayerRuntimeController.RememberedSubtitleSelection.Disabled)
     if (!isUserExplicitSubtitleSelection && !keepDisabled) {

@@ -188,6 +188,7 @@ class FolderDetailViewModel @Inject constructor(
     @Volatile private var currentMdbListSettings: com.nuvio.tv.domain.model.MDBListSettings? = null
     private var jevRankJob: Job? = null
     @Volatile private var jevRankFired = false
+    @Volatile private var jevLastRankedCandidateCount = 0
 
     private val _rowsFocusState = MutableStateFlow(com.nuvio.tv.ui.screens.home.HomeScreenFocusState())
     val rowsFocusState: StateFlow<com.nuvio.tv.ui.screens.home.HomeScreenFocusState> = _rowsFocusState.asStateFlow()
@@ -568,7 +569,7 @@ class FolderDetailViewModel @Inject constructor(
                 val modernPresentation = buildModernHomePresentation(
                     input = ModernHomePresentationInput(
                         homeRows = homeRows,
-                        catalogRows = allRows,
+                        catalogRows = effectiveRows,
                         continueWatchingItems = emptyList(),
                         upcomingItems = emptyList(),
                         useLandscapePosters = state.modernLandscapePostersEnabled,
@@ -582,7 +583,7 @@ class FolderDetailViewModel @Inject constructor(
                 )
                 _uiState.update { s ->
                     val homeState = HomeUiState(
-                        catalogRows = allRows,
+                        catalogRows = effectiveRows,
                         homeRows = homeRows,
                         gridItems = gridItems,
                         heroItems = emptyList(),
@@ -620,7 +621,7 @@ class FolderDetailViewModel @Inject constructor(
         } else {
             _uiState.update { s ->
                 val homeState = HomeUiState(
-                    catalogRows = allRows,
+                    catalogRows = effectiveRows,
                     homeRows = homeRows,
                     gridItems = gridItems,
                     heroItems = emptyList(),
@@ -657,46 +658,101 @@ class FolderDetailViewModel @Inject constructor(
         }
     }
 
+    private fun isJevForYouVisible(state: FolderDetailUiState): Boolean =
+        state.viewMode == FolderViewMode.ROWS ||
+            (state.viewMode == FolderViewMode.FOLLOW_LAYOUT && state.homeLayout != HomeLayout.GRID)
+
     private fun scheduleJevForYouRanking() {
-        if (jevRankFired || _uiState.value.jevForYouRow != null) return
+        val state = _uiState.value
+        if (!isJevForYouVisible(state)) return
+        if (state.jevForYouRow != null) return
         if (!com.nuvio.tv.core.player.ai.JevRecommendationService.isConfigured(appContext)) return
-        val loadedItems = _uiState.value.tabs
+        val loadedItems = state.tabs
             .filter { !it.isAllTab }
             .mapNotNull { it.catalogRow?.takeIf { row -> !row.isLoading } }
             .flatMap { it.items }
         if (loadedItems.size < 3) return
-        val anyStillLoading = _uiState.value.tabs.any { !it.isAllTab && (it.isLoading || it.catalogRow?.isLoading == true) }
+        if (jevRankFired && loadedItems.size <= jevLastRankedCandidateCount) return
+        val anyStillLoading = state.tabs.any { !it.isAllTab && (it.isLoading || it.catalogRow?.isLoading == true) }
         jevRankJob?.cancel()
         jevRankJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             kotlinx.coroutines.delay(if (anyStillLoading) 750L else 120L)
-            if (jevRankFired || _uiState.value.jevForYouRow != null) return@launch
-            jevRankFired = true
             val currentState = _uiState.value
+            if (!isJevForYouVisible(currentState) || currentState.jevForYouRow != null) return@launch
             val candidates = currentState.tabs
                 .filter { !it.isAllTab }
                 .mapNotNull { it.catalogRow?.takeIf { row -> !row.isLoading } }
-                .flatMap { it.items }
+                .flatMap { row ->
+                    row.items.map { item ->
+                        if (item.sourceAddonBaseUrl.isNullOrBlank() && row.addonBaseUrl.isNotBlank()) {
+                            item.copy(sourceAddonBaseUrl = row.addonBaseUrl)
+                        } else {
+                            item
+                        }
+                    }
+                }
             if (candidates.size < 3) return@launch
-            val watchedItems = runCatching { watchProgressRepository.watchedItems.first() }.getOrDefault(emptyList())
-            val progressList = runCatching { watchProgressRepository.allProgress.first() }.getOrDefault(emptyList())
-            val libraryList = runCatching { libraryRepository.libraryItems.first() }.getOrDefault(emptyList())
-            val watchedMovieIds = runCatching { watchProgressRepository.observeWatchedMovieIds().first() }.getOrDefault(emptySet())
-            val watchedSeriesIds = watchedSeriesStateHolder.fullyWatchedSeriesIds.value
-            val resolvedFolderTitle = currentState.folder?.title.orEmpty()
-            val row = com.nuvio.tv.core.player.ai.JevRecommendationService.rankFolderToRow(
-                context = appContext,
-                folderId = folderId.ifBlank { resolvedFolderTitle },
-                folderTitle = resolvedFolderTitle,
-                collectionTitle = currentState.collectionTitle,
-                candidates = candidates,
-                watchedItems = watchedItems,
-                watchProgress = progressList,
-                libraryItems = libraryList,
-                watchedMovieIds = watchedMovieIds,
-                watchedSeriesIds = watchedSeriesIds,
-            ) ?: return@launch
-            _uiState.update { it.copy(jevForYouRow = row) }
-            rebuildFollowLayoutState()
+            if (jevRankFired && candidates.size <= jevLastRankedCandidateCount) return@launch
+            jevRankFired = true
+            jevLastRankedCandidateCount = candidates.size
+            var succeeded = false
+            try {
+                val watchedItems = try {
+                    watchProgressRepository.watchedItems.first()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val progressList = try {
+                    watchProgressRepository.allProgress.first()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val libraryList = try {
+                    libraryRepository.libraryItems.first()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val watchedMovieIds = try {
+                    watchProgressRepository.observeWatchedMovieIds().first()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptySet()
+                }
+                val watchedSeriesIds = watchedSeriesStateHolder.fullyWatchedSeriesIds.value
+                val resolvedFolderTitle = currentState.folder?.title.orEmpty()
+                val row = com.nuvio.tv.core.player.ai.JevRecommendationService.rankFolderToRow(
+                    context = appContext,
+                    folderId = folderId.ifBlank { resolvedFolderTitle },
+                    folderTitle = resolvedFolderTitle,
+                    collectionTitle = currentState.collectionTitle,
+                    candidates = candidates,
+                    watchedItems = watchedItems,
+                    watchProgress = progressList,
+                    libraryItems = libraryList,
+                    watchedMovieIds = watchedMovieIds,
+                    watchedSeriesIds = watchedSeriesIds,
+                ) ?: return@launch
+                succeeded = true
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    _uiState.update { it.copy(jevForYouRow = row) }
+                    rebuildFollowLayoutState()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                jevRankFired = false
+                jevLastRankedCandidateCount = 0
+                throw e
+            } finally {
+                if (!succeeded) {
+                    jevRankFired = false
+                }
+            }
         }
     }
 

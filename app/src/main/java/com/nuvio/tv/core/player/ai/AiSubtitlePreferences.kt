@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.security.KeyStore
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -24,7 +25,7 @@ data class AiSubtitleSettings(
     val customBaseUrl: String = "",
     val targetLanguage: String = AiSubtitleModels.AUTO_LANGUAGE,
     val mode: AiTranslationMode = AiTranslationMode.FULL,
-    /** Providers that currently have a saved key (the keys themselves are never exposed here). */
+    /** Providers that currently have a saved readable key (the keys themselves are never exposed here). */
     val providersWithKey: Set<AiProvider> = emptySet(),
     /** Pinned favorite model IDs for the active provider (kept permanently across live refreshes). */
     val favoriteModels: List<String> = emptyList(),
@@ -32,6 +33,8 @@ data class AiSubtitleSettings(
     val liveModels: List<AiModelPreset> = emptyList(),
     /** User-edited per-model prices (keyed by "provider:modelid" -> in/out USD per 1M). */
     val customPrices: Map<String, Pair<Double, Double>> = emptyMap(),
+    /** Monotonic revision incremented when encrypted keys change, so Compose remember() refreshes masks. */
+    val keyVersion: Int = 0,
 ) {
     val hasKeyForProvider: Boolean get() = provider in providersWithKey
     val isReady: Boolean get() = enabled && provider in providersWithKey && modelId.isNotBlank() &&
@@ -64,17 +67,25 @@ object AiSubtitlePreferences {
 
     private val lock = Any()
     @Volatile private var initialized = false
+    @Volatile private var keyRevision = 0
+    @Volatile private var liveModelsByProvider: Map<AiProvider, List<AiModelPreset>> = emptyMap()
     private val _settings = MutableStateFlow(AiSubtitleSettings())
     val settings: StateFlow<AiSubtitleSettings> = _settings.asStateFlow()
 
     init {
         AiSubtitleModels.customPriceResolver = { provider, modelId ->
             _settings.value.customPrices[priceKey(provider, modelId)]
+                ?: liveModelsByProvider[provider]
+                    ?.firstOrNull { it.id.equals(modelId, ignoreCase = true) }
+                    ?.let { it.inputPerMillion to it.outputPerMillion }
         }
     }
 
+    private fun sanitizeTsvField(value: String): String =
+        value.replace("\r", " ").replace("\n", " ").replace("\t", " ").trim()
+
     fun priceKey(provider: AiProvider, modelId: String): String =
-        "${provider.id}:${modelId.trim().lowercase()}"
+        "${provider.id}:${sanitizeTsvField(modelId).lowercase(Locale.ROOT)}"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -83,7 +94,7 @@ object AiSubtitlePreferences {
         if (initialized) return
         synchronized(lock) {
             if (initialized) return
-            _settings.value = read(context)
+            _settings.value = readLocked(context)
             initialized = true
         }
     }
@@ -93,19 +104,8 @@ object AiSubtitlePreferences {
         return _settings.value
     }
 
-    private fun read(context: Context): AiSubtitleSettings {
-        val p = prefs(context)
-        val provider = AiProvider.fromId(p.getString(KEY_PROVIDER, null))
-        val withKey = AiProvider.entries.filter { p.contains(KEY_API_KEY_PREFIX + it.id) }.toSet()
-        val favs = p.getString(KEY_FAVORITES_PREFIX + provider.id, "")
-            .orEmpty()
-            .split('\n')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase() }
-        val live = p.getString(KEY_LIVE_MODELS_PREFIX + provider.id, "")
-            .orEmpty()
-            .split('\n')
+    private fun parseLiveModels(raw: String, provider: AiProvider): List<AiModelPreset> =
+        raw.split('\n')
             .mapNotNull { line ->
                 val parts = line.split('\t')
                 if (parts.size < 4 || parts[0].isBlank()) null
@@ -118,6 +118,28 @@ object AiSubtitlePreferences {
                 )
             }
             .take(40)
+
+    private fun isKeyReadable(encoded: String?): Boolean =
+        !encoded.isNullOrBlank() && !AiKeystoreCrypto.decrypt(encoded).isNullOrBlank()
+
+    private fun readLocked(context: Context): AiSubtitleSettings {
+        val p = prefs(context)
+        val provider = AiProvider.fromId(p.getString(KEY_PROVIDER, null))
+        val withKey = AiProvider.entries.filter { prov ->
+            isKeyReadable(p.getString(KEY_API_KEY_PREFIX + prov.id, null))
+        }.toSet()
+        val hasJevKey = isKeyReadable(p.getString(KEY_JEV_API_KEY, null))
+        val favs = p.getString(KEY_FAVORITES_PREFIX + provider.id, "")
+            .orEmpty()
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+        val allLive = AiProvider.entries.associateWith { prov ->
+            parseLiveModels(p.getString(KEY_LIVE_MODELS_PREFIX + prov.id, "").orEmpty(), prov)
+        }
+        liveModelsByProvider = allLive
+        val live = allLive[provider].orEmpty()
         val prices = buildMap<String, Pair<Double, Double>> {
             p.getString(KEY_CUSTOM_PRICES, "").orEmpty().split('\n').forEach { line ->
                 val parts = line.split('\t')
@@ -125,7 +147,7 @@ object AiSubtitlePreferences {
                     val inP = parts[1].toDoubleOrNull()
                     val outP = parts[2].toDoubleOrNull()
                     if (inP != null && outP != null && inP >= 0.0 && outP >= 0.0) {
-                        put(parts[0].trim().lowercase(), inP to outP)
+                        put(sanitizeTsvField(parts[0]).lowercase(Locale.ROOT), inP to outP)
                     }
                 }
             }
@@ -134,7 +156,7 @@ object AiSubtitlePreferences {
             enabled = p.getBoolean(KEY_ENABLED, false),
             cloudUploadEnabled = p.getBoolean(KEY_CLOUD_UPLOAD, true),
             jevRecommendationsEnabled = p.getBoolean(KEY_JEV_ENABLED, true),
-            hasJevKey = p.contains(KEY_JEV_API_KEY),
+            hasJevKey = hasJevKey,
             provider = provider,
             modelId = p.getString(KEY_MODEL_PREFIX + provider.id, null)
                 ?: AiSubtitleModels.defaultModelFor(provider),
@@ -146,29 +168,31 @@ object AiSubtitlePreferences {
             favoriteModels = favs,
             liveModels = live,
             customPrices = prices,
+            keyVersion = keyRevision,
         )
     }
 
-    private fun reload(context: Context) {
-        _settings.value = read(context)
+    private fun reloadLocked(context: Context) {
+        _settings.value = readLocked(context)
+        initialized = true
     }
 
-    fun setEnabled(context: Context, enabled: Boolean) {
+    fun setEnabled(context: Context, enabled: Boolean) = synchronized(lock) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
-        reload(context)
+        reloadLocked(context)
     }
 
-    fun setCloudUploadEnabled(context: Context, enabled: Boolean) {
+    fun setCloudUploadEnabled(context: Context, enabled: Boolean) = synchronized(lock) {
         prefs(context).edit().putBoolean(KEY_CLOUD_UPLOAD, enabled).apply()
-        reload(context)
+        reloadLocked(context)
     }
 
-    fun setJevRecommendationsEnabled(context: Context, enabled: Boolean) {
+    fun setJevRecommendationsEnabled(context: Context, enabled: Boolean) = synchronized(lock) {
         prefs(context).edit().putBoolean(KEY_JEV_ENABLED, enabled).apply()
-        reload(context)
+        reloadLocked(context)
     }
 
-    fun setJevApiKey(context: Context, apiKey: String?) {
+    fun setJevApiKey(context: Context, apiKey: String?): Boolean = synchronized(lock) {
         val editor = prefs(context).edit()
         val trimmed = apiKey?.trim().orEmpty()
         if (trimmed.isEmpty()) {
@@ -177,50 +201,53 @@ object AiSubtitlePreferences {
             val encrypted = AiKeystoreCrypto.encrypt(trimmed)
             if (encrypted == null) {
                 Log.w(TAG, "Unable to encrypt Jev API key; not saving")
-                return
+                return@synchronized false
             }
             editor.putString(KEY_JEV_API_KEY, encrypted)
         }
         editor.apply()
-        reload(context)
+        keyRevision++
+        reloadLocked(context)
+        true
     }
 
-    fun getJevApiKey(context: Context): String? {
-        val stored = prefs(context).getString(KEY_JEV_API_KEY, null) ?: return null
-        return AiKeystoreCrypto.decrypt(stored)
+    fun getJevApiKey(context: Context): String? = synchronized(lock) {
+        val stored = prefs(context).getString(KEY_JEV_API_KEY, null) ?: return@synchronized null
+        AiKeystoreCrypto.decrypt(stored)
     }
 
-    fun setProvider(context: Context, provider: AiProvider) {
+    fun setProvider(context: Context, provider: AiProvider) = synchronized(lock) {
         prefs(context).edit().putString(KEY_PROVIDER, provider.id).apply()
-        reload(context)
+        reloadLocked(context)
     }
 
-    fun setModel(context: Context, modelId: String) {
-        val provider = current(context).provider
-        prefs(context).edit().putString(KEY_MODEL_PREFIX + provider.id, modelId.trim()).apply()
-        reload(context)
+    fun setModel(context: Context, modelId: String) = synchronized(lock) {
+        val provider = readLocked(context).provider
+        prefs(context).edit().putString(KEY_MODEL_PREFIX + provider.id, sanitizeTsvField(modelId)).apply()
+        reloadLocked(context)
     }
 
-    fun setCustomBaseUrl(context: Context, url: String) {
+    fun setCustomBaseUrl(context: Context, url: String) = synchronized(lock) {
         prefs(context).edit().putString(KEY_CUSTOM_BASE_URL, url.trim().trimEnd('/')).apply()
-        reload(context)
+        reloadLocked(context)
     }
 
-    fun setTargetLanguage(context: Context, code: String) {
+    fun setTargetLanguage(context: Context, code: String) = synchronized(lock) {
         prefs(context).edit().putString(KEY_TARGET_LANGUAGE, code).apply()
-        reload(context)
+        reloadLocked(context)
     }
 
-    fun setMode(context: Context, mode: AiTranslationMode) {
+    fun setMode(context: Context, mode: AiTranslationMode) = synchronized(lock) {
         prefs(context).edit().putString(KEY_MODE, mode.id).apply()
-        reload(context)
+        reloadLocked(context)
     }
 
-    fun toggleFavoriteModel(context: Context, modelId: String): Boolean {
-        val trimmed = modelId.trim()
-        if (trimmed.isEmpty()) return false
-        val provider = current(context).provider
-        val existing = current(context).favoriteModels
+    fun toggleFavoriteModel(context: Context, modelId: String): Boolean = synchronized(lock) {
+        val trimmed = sanitizeTsvField(modelId)
+        if (trimmed.isEmpty()) return@synchronized false
+        val state = readLocked(context)
+        val provider = state.provider
+        val existing = state.favoriteModels
         val already = existing.any { it.equals(trimmed, ignoreCase = true) }
         val updated = if (already) {
             existing.filterNot { it.equals(trimmed, ignoreCase = true) }
@@ -228,49 +255,60 @@ object AiSubtitlePreferences {
             (listOf(trimmed) + existing).take(12)
         }
         prefs(context).edit().putString(KEY_FAVORITES_PREFIX + provider.id, updated.joinToString("\n")).apply()
-        reload(context)
-        return !already
+        reloadLocked(context)
+        !already
     }
 
-    fun setLiveModels(context: Context, provider: AiProvider, models: List<AiModelPreset>) {
-        val encoded = models.take(40).joinToString("\n") {
-            "${it.id}\t${it.label.replace('\t', ' ')}\t${it.inputPerMillion}\t${it.outputPerMillion}"
-        }
+    fun setLiveModels(context: Context, provider: AiProvider, models: List<AiModelPreset>) = synchronized(lock) {
+        val encoded = models.take(40).mapNotNull {
+            val id = sanitizeTsvField(it.id)
+            if (id.isEmpty()) null
+            else "${id}\t${sanitizeTsvField(it.label).ifBlank { id }}\t${it.inputPerMillion}\t${it.outputPerMillion}"
+        }.joinToString("\n")
         prefs(context).edit().putString(KEY_LIVE_MODELS_PREFIX + provider.id, encoded).apply()
-        reload(context)
+        reloadLocked(context)
     }
 
-    fun getModelForProvider(context: Context, provider: AiProvider): String =
+    fun getModelForProvider(context: Context, provider: AiProvider): String = synchronized(lock) {
         prefs(context).getString(KEY_MODEL_PREFIX + provider.id, null)
             ?: AiSubtitleModels.defaultModelFor(provider)
+    }
 
-    fun getFavoritesForProvider(context: Context, provider: AiProvider): List<String> =
+    fun getFavoritesForProvider(context: Context, provider: AiProvider): List<String> = synchronized(lock) {
         prefs(context).getString(KEY_FAVORITES_PREFIX + provider.id, "")
             .orEmpty()
             .split('\n')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase() }
-
-    fun setCustomPrice(context: Context, provider: AiProvider, modelId: String, inPrice: Double, outPrice: Double) {
-        if (inPrice < 0.0 || outPrice < 0.0) return
-        val updated = current(context).customPrices.toMutableMap()
-        updated[priceKey(provider, modelId)] = inPrice to outPrice
-        saveCustomPrices(context, updated)
+            .distinctBy { it.lowercase(Locale.ROOT) }
     }
 
-    fun clearCustomPrice(context: Context, provider: AiProvider, modelId: String) {
-        val updated = current(context).customPrices.toMutableMap()
+    fun setCustomPrice(context: Context, provider: AiProvider, modelId: String, inPrice: Double, outPrice: Double) =
+        synchronized(lock) {
+            if (inPrice < 0.0 || outPrice < 0.0) return@synchronized
+            val updated = readLocked(context).customPrices.toMutableMap()
+            updated[priceKey(provider, modelId)] = inPrice to outPrice
+            saveCustomPricesLocked(context, updated)
+        }
+
+    fun clearCustomPrice(context: Context, provider: AiProvider, modelId: String) = synchronized(lock) {
+        val updated = readLocked(context).customPrices.toMutableMap()
         updated.remove(priceKey(provider, modelId))
-        saveCustomPrices(context, updated)
+        saveCustomPricesLocked(context, updated)
     }
 
-    private fun saveCustomPrices(context: Context, map: Map<String, Pair<Double, Double>>) {
-        val encoded = map.entries.joinToString("\n") { (k, v) -> "$k\t${v.first}\t${v.second}" }
+    private fun saveCustomPricesLocked(context: Context, map: Map<String, Pair<Double, Double>>) {
+        val encoded = map.entries.joinToString("\n") { (k, v) ->
+            "${sanitizeTsvField(k)}\t${v.first}\t${v.second}"
+        }
         prefs(context).edit().putString(KEY_CUSTOM_PRICES, encoded).apply()
-        reload(context)
+        reloadLocked(context)
     }
 
+    /**
+     * Applies a decrypted vault snapshot. Returns the count of API keys successfully encrypted
+     * and stored on this device.
+     */
     fun applyVaultSnapshot(
         context: Context,
         provider: AiProvider?,
@@ -284,32 +322,66 @@ object AiSubtitlePreferences {
         cloudUploadEnabled: Boolean?,
         typesafeJevApiKey: String? = null,
         jevRecommendationsEnabled: Boolean? = null,
-    ) {
+    ): Int = synchronized(lock) {
         val editor = prefs(context).edit()
-        editor.putBoolean(KEY_ENABLED, true)
+        var savedProviderKeys = 0
+        for ((p, key) in apiKeys) {
+            val trimmed = key.trim()
+            if (trimmed.isEmpty()) continue
+            val encrypted = AiKeystoreCrypto.encrypt(trimmed)
+            if (encrypted != null) {
+                editor.putString(KEY_API_KEY_PREFIX + p.id, encrypted)
+                savedProviderKeys++
+            } else {
+                Log.w(TAG, "Unable to encrypt restored API key for ${p.id}")
+            }
+        }
+        var savedJevKey = 0
+        val trimmedJev = typesafeJevApiKey?.trim().orEmpty()
+        if (trimmedJev.isNotEmpty()) {
+            val encrypted = AiKeystoreCrypto.encrypt(trimmedJev)
+            if (encrypted != null) {
+                editor.putString(KEY_JEV_API_KEY, encrypted)
+                savedJevKey = 1
+            } else {
+                Log.w(TAG, "Unable to encrypt restored Jev API key")
+            }
+        }
+        if (savedProviderKeys > 0) {
+            editor.putBoolean(KEY_ENABLED, true)
+        }
         if (provider != null) editor.putString(KEY_PROVIDER, provider.id)
-        for ((p, m) in models) editor.putString(KEY_MODEL_PREFIX + p.id, m.trim())
-        for ((p, favs) in favorites) editor.putString(KEY_FAVORITES_PREFIX + p.id, favs.take(12).joinToString("\n"))
+        for ((p, m) in models) editor.putString(KEY_MODEL_PREFIX + p.id, sanitizeTsvField(m))
+        for ((p, favs) in favorites) {
+            val cleanFavs = favs.map(::sanitizeTsvField).filter { it.isNotEmpty() }.take(12)
+            editor.putString(KEY_FAVORITES_PREFIX + p.id, cleanFavs.joinToString("\n"))
+        }
         if (customBaseUrl != null) editor.putString(KEY_CUSTOM_BASE_URL, customBaseUrl.trim().trimEnd('/'))
         if (targetLanguage != null) editor.putString(KEY_TARGET_LANGUAGE, targetLanguage)
         if (mode != null) editor.putString(KEY_MODE, mode.id)
         if (cloudUploadEnabled != null) editor.putBoolean(KEY_CLOUD_UPLOAD, cloudUploadEnabled)
         if (jevRecommendationsEnabled != null) editor.putBoolean(KEY_JEV_ENABLED, jevRecommendationsEnabled)
         if (customPrices.isNotEmpty()) {
-            val merged = current(context).customPrices.toMutableMap().apply { putAll(customPrices) }
-            editor.putString(KEY_CUSTOM_PRICES, merged.entries.joinToString("\n") { (k, v) -> "$k\t${v.first}\t${v.second}" })
+            val merged = readLocked(context).customPrices.toMutableMap().apply {
+                for ((k, v) in customPrices) {
+                    val cleanKey = sanitizeTsvField(k).lowercase(Locale.ROOT)
+                    if (cleanKey.isNotEmpty() && v.first >= 0.0 && v.second >= 0.0) {
+                        put(cleanKey, v)
+                    }
+                }
+            }
+            editor.putString(
+                KEY_CUSTOM_PRICES,
+                merged.entries.joinToString("\n") { (k, v) -> "${sanitizeTsvField(k)}\t${v.first}\t${v.second}" }
+            )
         }
         editor.apply()
-        for ((p, key) in apiKeys) {
-            setApiKey(context, p, key)
-        }
-        if (!typesafeJevApiKey.isNullOrBlank()) {
-            setJevApiKey(context, typesafeJevApiKey)
-        }
-        reload(context)
+        if (savedProviderKeys > 0 || savedJevKey > 0) keyRevision++
+        reloadLocked(context)
+        savedProviderKeys + savedJevKey
     }
 
-    fun setApiKey(context: Context, provider: AiProvider, apiKey: String?) {
+    fun setApiKey(context: Context, provider: AiProvider, apiKey: String?): Boolean = synchronized(lock) {
         val editor = prefs(context).edit()
         val trimmed = apiKey?.trim().orEmpty()
         if (trimmed.isEmpty()) {
@@ -318,20 +390,22 @@ object AiSubtitlePreferences {
             val encrypted = AiKeystoreCrypto.encrypt(trimmed)
             if (encrypted == null) {
                 Log.w(TAG, "Unable to encrypt API key; not saving")
-                return
+                return@synchronized false
             }
             editor.putString(KEY_API_KEY_PREFIX + provider.id, encrypted)
         }
         editor.apply()
-        reload(context)
+        keyRevision++
+        reloadLocked(context)
+        true
     }
 
-    fun getApiKey(context: Context, provider: AiProvider): String? {
-        val stored = prefs(context).getString(KEY_API_KEY_PREFIX + provider.id, null) ?: return null
-        return AiKeystoreCrypto.decrypt(stored)
+    fun getApiKey(context: Context, provider: AiProvider): String? = synchronized(lock) {
+        val stored = prefs(context).getString(KEY_API_KEY_PREFIX + provider.id, null) ?: return@synchronized null
+        AiKeystoreCrypto.decrypt(stored)
     }
 
-    /** Applies a configuration submitted from the phone pairing page. */
+    /** Applies a configuration submitted from the phone pairing page. Returns true if the API key saved cleanly. */
     fun applyRemoteConfig(
         context: Context,
         provider: AiProvider,
@@ -340,14 +414,15 @@ object AiSubtitlePreferences {
         customBaseUrl: String?,
         mode: AiTranslationMode?,
         targetLanguage: String?,
-    ) {
+    ): Boolean = synchronized(lock) {
         setProvider(context, provider)
-        if (!apiKey.isNullOrBlank()) setApiKey(context, provider, apiKey)
+        val keySaved = if (!apiKey.isNullOrBlank()) setApiKey(context, provider, apiKey) else true
         if (!modelId.isNullOrBlank()) setModel(context, modelId)
         if (provider == AiProvider.CUSTOM && !customBaseUrl.isNullOrBlank()) setCustomBaseUrl(context, customBaseUrl)
         if (mode != null) setMode(context, mode)
         if (!targetLanguage.isNullOrBlank()) setTargetLanguage(context, targetLanguage)
-        setEnabled(context, true)
+        if (keySaved) setEnabled(context, true)
+        keySaved
     }
 
     fun baseUrlFor(settings: AiSubtitleSettings): String =
@@ -366,6 +441,7 @@ internal object AiKeystoreCrypto {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val IV_SIZE = 12
 
+    @Synchronized
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }

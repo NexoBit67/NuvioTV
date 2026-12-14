@@ -5,10 +5,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 
 /** One source subtitle cue. */
 data class AiSourceCue(val startMs: Long, val endMs: Long, val text: String) {
-    val key: String get() = "$startMs:$endMs"
+    val key: String get() = "$startMs:$endMs:${text.hashCode()}"
 }
 
 @Serializable
@@ -32,7 +33,7 @@ class AiSubtitleCache(private val directory: File) {
     fun cacheKey(sourceIdentity: String, targetLanguage: String, modelId: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("$sourceIdentity|$targetLanguage|$modelId".toByteArray(Charsets.UTF_8))
-        return digest.take(16).joinToString("") { "%02x".format(it) }
+        return digest.take(16).joinToString("") { String.format(Locale.US, "%02x", it) }
     }
 
     @Synchronized
@@ -58,7 +59,9 @@ class AiSubtitleCache(private val directory: File) {
         )
         if (!tmp.renameTo(file)) {
             file.delete()
-            tmp.renameTo(file)
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
+            }
         }
         trim()
     }
@@ -66,8 +69,12 @@ class AiSubtitleCache(private val directory: File) {
     @Synchronized
     fun clear(): Int {
         val files = directory.listFiles().orEmpty()
-        files.forEach { it.delete() }
-        return files.size
+        var clearedJson = 0
+        files.forEach { file ->
+            if (file.name.endsWith(".json")) clearedJson++
+            file.delete()
+        }
+        return clearedJson
     }
 
     @Synchronized
@@ -163,7 +170,7 @@ object AiBatchPlanner {
 
     fun srtTime(ms: Long): String {
         val v = ms.coerceAtLeast(0)
-        return "%02d:%02d:%02d,%03d".format(v / 3_600_000, v / 60_000 % 60, v / 1_000 % 60, v % 1_000)
+        return String.format(Locale.US, "%02d:%02d:%02d,%03d", v / 3_600_000, v / 60_000 % 60, v / 1_000 % 60, v % 1_000)
     }
 
     /** Strips ASS override tags / basic HTML so the model receives plain dialogue. */

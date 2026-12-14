@@ -60,9 +60,15 @@ class ServerConfigurationStore @Inject constructor(
             .commit()
 
     private fun isPersonalBackendUrl(url: String): Boolean {
-        val lower = url.trim().lowercase()
-        if (lower.isEmpty()) return false
-        return !lower.contains("://api.nuvio.tv") && !lower.contains("nuvioapp.space")
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        val host = runCatching { java.net.URI(trimmed).host?.lowercase(java.util.Locale.ROOT) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return false
+        return host != "api.nuvio.tv" &&
+            host != "nuvioapp.space" &&
+            !host.endsWith(".nuvioapp.space")
     }
 
     private fun officialConfiguration(): ServerConfiguration {

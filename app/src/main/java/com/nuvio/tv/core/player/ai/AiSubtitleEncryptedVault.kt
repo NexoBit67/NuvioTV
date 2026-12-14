@@ -1,8 +1,8 @@
 package com.nuvio.tv.core.player.ai
 
 import android.content.Context
-import android.util.Base64
 import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -17,8 +17,13 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okio.ByteString.Companion.decodeBase64
+import okio.ByteString.Companion.toByteString
+import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
+import java.util.Locale
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
@@ -28,10 +33,12 @@ internal object AiSubtitleEncryptedVault {
     private const val VAULT_VERSION = 1
     private const val VAULT_ALG = "PBKDF2-HMAC-SHA256+AES-256-GCM"
     private const val DEFAULT_ITERATIONS = 100_000
+    private const val MIN_ITERATIONS = 10_000
+    private const val MAX_ITERATIONS = 600_000
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     suspend fun uploadVault(context: Context, passphrase: String): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             require(passphrase.length >= 4) { "Vault PIN must be at least 4 characters" }
             val ep = EntryPointAccessors.fromApplication(
                 context.applicationContext,
@@ -46,12 +53,16 @@ internal object AiSubtitleEncryptedVault {
                 "upsert_ai_encrypted_vault",
                 buildJsonObject { put("p_vault_json", envelope) }
             )
-            keyCount
+            Result.success(keyCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
     suspend fun restoreVault(context: Context, passphrase: String): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             require(passphrase.isNotEmpty()) { "Vault PIN is required" }
             val ep = EntryPointAccessors.fromApplication(
                 context.applicationContext,
@@ -66,7 +77,11 @@ internal object AiSubtitleEncryptedVault {
             }
             val envelope = json.parseToJsonElement(raw).jsonObject
             val plaintext = decryptEnvelope(envelope, passphrase)
-            applyPlaintextPayload(context, plaintext)
+            Result.success(applyPlaintextPayload(context, plaintext))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
@@ -145,10 +160,12 @@ internal object AiSubtitleEncryptedVault {
             val inP = obj["in"]?.jsonPrimitive?.doubleOrNull
             val outP = obj["out"]?.jsonPrimitive?.doubleOrNull
             if (inP != null && outP != null && inP >= 0.0 && outP >= 0.0) {
-                customPrices[k.trim().lowercase()] = inP to outP
+                customPrices[k.trim().lowercase(Locale.ROOT)] = inP to outP
             }
         }
-        AiSubtitlePreferences.applyVaultSnapshot(
+        val jevKey = root["typesafeJevApiKey"]?.jsonPrimitive?.contentOrNull?.trim()
+        val expectedKeys = apiKeys.size + if (!jevKey.isNullOrEmpty()) 1 else 0
+        val savedKeys = AiSubtitlePreferences.applyVaultSnapshot(
             context = context,
             provider = root["provider"]?.jsonPrimitive?.contentOrNull?.let(AiProvider::fromId),
             apiKeys = apiKeys,
@@ -159,38 +176,50 @@ internal object AiSubtitleEncryptedVault {
             targetLanguage = root["targetLanguage"]?.jsonPrimitive?.contentOrNull,
             mode = root["mode"]?.jsonPrimitive?.contentOrNull?.let(AiTranslationMode::fromId),
             cloudUploadEnabled = root["cloudUploadEnabled"]?.jsonPrimitive?.booleanOrNull,
-            typesafeJevApiKey = root["typesafeJevApiKey"]?.jsonPrimitive?.contentOrNull?.trim(),
+            typesafeJevApiKey = jevKey,
             jevRecommendationsEnabled = root["jevRecommendationsEnabled"]?.jsonPrimitive?.booleanOrNull,
         )
-        val hasJev = !root["typesafeJevApiKey"]?.jsonPrimitive?.contentOrNull?.trim().isNullOrEmpty()
-        return apiKeys.size + if (hasJev) 1 else 0
+        if (savedKeys < expectedKeys) {
+            error("Restored vault decrypted, but failed to encrypt ${expectedKeys - savedKeys} API key(s) in device keystore")
+        }
+        return savedKeys
     }
 
-    internal fun encryptEnvelope(plaintext: String, passphrase: String): JsonObject {
+    internal fun encryptEnvelope(plaintext: String, passphrase: String, iterations: Int = DEFAULT_ITERATIONS): JsonObject {
         val rng = SecureRandom()
         val salt = ByteArray(16).also(rng::nextBytes)
         val iv = ByteArray(12).also(rng::nextBytes)
-        val keyBytes = deriveKey(passphrase, salt, DEFAULT_ITERATIONS)
+        val keyBytes = deriveKey(passphrase, salt, iterations)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
         val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         return buildJsonObject {
             put("v", VAULT_VERSION)
             put("alg", VAULT_ALG)
-            put("iter", DEFAULT_ITERATIONS)
-            put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
-            put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
-            put("ct", Base64.encodeToString(ct, Base64.NO_WRAP))
+            put("iter", iterations)
+            put("salt", salt.toByteString().base64())
+            put("iv", iv.toByteString().base64())
+            put("ct", ct.toByteString().base64())
         }
     }
 
     internal fun decryptEnvelope(envelope: JsonObject, passphrase: String): String {
         val version = envelope["v"]?.jsonPrimitive?.intOrNull ?: error("Unsupported vault format")
         require(version == VAULT_VERSION) { "Unsupported vault version: $version" }
-        val iter = (envelope["iter"]?.jsonPrimitive?.intOrNull ?: DEFAULT_ITERATIONS).coerceIn(10_000, 600_000)
-        val salt = Base64.decode(envelope["salt"]?.jsonPrimitive?.contentOrNull ?: error("Missing salt"), Base64.DEFAULT)
-        val iv = Base64.decode(envelope["iv"]?.jsonPrimitive?.contentOrNull ?: error("Missing iv"), Base64.DEFAULT)
-        val ct = Base64.decode(envelope["ct"]?.jsonPrimitive?.contentOrNull ?: error("Missing ct"), Base64.DEFAULT)
+        envelope["alg"]?.jsonPrimitive?.contentOrNull?.let { alg ->
+            require(alg == VAULT_ALG) { "Unsupported vault algorithm: $alg" }
+        }
+        val iter = envelope["iter"]?.jsonPrimitive?.intOrNull ?: DEFAULT_ITERATIONS
+        require(iter in MIN_ITERATIONS..MAX_ITERATIONS) { "Unsupported vault iteration count: $iter" }
+        val salt = envelope["salt"]?.jsonPrimitive?.contentOrNull?.decodeBase64()?.toByteArray()
+            ?: error("Missing or invalid salt")
+        require(salt.isNotEmpty()) { "Invalid vault salt" }
+        val iv = envelope["iv"]?.jsonPrimitive?.contentOrNull?.decodeBase64()?.toByteArray()
+            ?: error("Missing or invalid iv")
+        require(iv.size == 12) { "Invalid vault IV length" }
+        val ct = envelope["ct"]?.jsonPrimitive?.contentOrNull?.decodeBase64()?.toByteArray()
+            ?: error("Missing or invalid ct")
+        require(ct.size >= 16) { "Invalid vault ciphertext length" }
         val keyBytes = deriveKey(passphrase, salt, iter)
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -201,12 +230,55 @@ internal object AiSubtitleEncryptedVault {
         }
     }
 
-    private fun deriveKey(passphrase: String, salt: ByteArray, iterations: Int): ByteArray {
+    internal fun deriveKey(passphrase: String, salt: ByteArray, iterations: Int): ByteArray {
         val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256)
         return try {
             SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } catch (_: NoSuchAlgorithmException) {
+            val pwBytes = passphrase.toByteArray(Charsets.UTF_8)
+            try {
+                pbkdf2HmacSha256(pwBytes, salt, iterations, 32)
+            } finally {
+                pwBytes.fill(0)
+            }
         } finally {
             spec.clearPassword()
         }
+    }
+
+    /** RFC 2898 PBKDF2-HMAC-SHA256 fallback for Android API 24-25 (where PBKDF2WithHmacSHA256 is unavailable). */
+    internal fun pbkdf2HmacSha256(
+        password: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        keyLengthBytes: Int = 32,
+    ): ByteArray {
+        require(iterations > 0) { "Iterations must be positive" }
+        require(keyLengthBytes > 0) { "Key length must be positive" }
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(password, "HmacSHA256"))
+        val hashLen = mac.macLength
+        val blocks = (keyLengthBytes + hashLen - 1) / hashLen
+        val output = ByteArray(blocks * hashLen)
+        val blockIndex = ByteArray(4)
+        for (block in 1..blocks) {
+            blockIndex[0] = (block ushr 24).toByte()
+            blockIndex[1] = (block ushr 16).toByte()
+            blockIndex[2] = (block ushr 8).toByte()
+            blockIndex[3] = block.toByte()
+            mac.reset()
+            mac.update(salt)
+            mac.update(blockIndex)
+            var u = mac.doFinal()
+            val t = u.copyOf()
+            for (i in 1 until iterations) {
+                u = mac.doFinal(u)
+                for (j in t.indices) {
+                    t[j] = (t[j].toInt() xor u[j].toInt()).toByte()
+                }
+            }
+            System.arraycopy(t, 0, output, (block - 1) * hashLen, hashLen)
+        }
+        return if (output.size == keyLengthBytes) output else output.copyOf(keyLengthBytes)
     }
 }

@@ -1,7 +1,6 @@
 package com.nuvio.tv.ui.screens.settings
 
 import android.graphics.Bitmap
-import android.view.KeyEvent
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -27,13 +26,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -66,9 +65,14 @@ import com.nuvio.tv.ui.components.NuvioDialog
 import com.nuvio.tv.ui.screens.addon.QrCodeOverlay
 import com.nuvio.tv.ui.screens.player.clearAiSubtitleCache
 import com.nuvio.tv.ui.theme.NuvioTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 private enum class AiSettingsDialog {
     PROVIDER,
@@ -112,8 +116,10 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
         enabled = enabled,
     )
 
+    val keySaveFailedMsg = stringResource(R.string.ai_sub_apikey_save_failed)
+
     if (settings.enabled) {
-        val maskedKey = remember(settings.provider, settings.providersWithKey) {
+        val maskedKey = remember(settings.provider, settings.providersWithKey, settings.keyVersion) {
             if (settings.hasKeyForProvider) {
                 AiSubtitlePreferences.maskKey(AiSubtitlePreferences.getApiKey(context, settings.provider))
             } else {
@@ -213,7 +219,7 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             subtitle = stringResource(R.string.ai_sub_refresh_models_desc),
             value = when {
                 refreshingModels -> stringResource(R.string.ai_sub_refreshing_models)
-                settings.liveModels.isNotEmpty() -> "Live (${settings.liveModels.size})"
+                settings.liveModels.isNotEmpty() -> stringResource(R.string.ai_sub_models_live_badge, settings.liveModels.size)
                 else -> null
             },
             onClick = {
@@ -226,20 +232,23 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
                 }
                 refreshingModels = true
                 scope.launch {
-                    val res = AiTranslationClient().fetchLatestModels(
-                        AiClientConfig(settings.provider, key, settings.modelId, baseUrl),
-                        limit = 40
-                    )
-                    refreshingModels = false
-                    res.fold(
-                        onSuccess = { models ->
-                            AiSubtitlePreferences.setLiveModels(context, settings.provider, models)
-                            Toast.makeText(context, String.format(refreshOkFmt, models.size), Toast.LENGTH_SHORT).show()
-                        },
-                        onFailure = { err ->
-                            Toast.makeText(context, String.format(refreshFailFmt, err.message ?: ""), Toast.LENGTH_LONG).show()
-                        }
-                    )
+                    try {
+                        val res = AiTranslationClient().fetchLatestModels(
+                            AiClientConfig(settings.provider, key, settings.modelId, baseUrl),
+                            limit = 40
+                        )
+                        res.fold(
+                            onSuccess = { models ->
+                                AiSubtitlePreferences.setLiveModels(context, settings.provider, models)
+                                Toast.makeText(context, String.format(refreshOkFmt, models.size), Toast.LENGTH_SHORT).show()
+                            },
+                            onFailure = { err ->
+                                Toast.makeText(context, String.format(refreshFailFmt, err.message ?: ""), Toast.LENGTH_LONG).show()
+                            }
+                        )
+                    } finally {
+                        refreshingModels = false
+                    }
                 }
             },
             enabled = enabled && !refreshingModels,
@@ -269,22 +278,6 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             enabled = enabled,
         )
 
-        SettingsActionRow(
-            title = stringResource(R.string.ai_sub_vault_save_title),
-            subtitle = stringResource(R.string.ai_sub_vault_save_desc),
-            value = if (vaultBusy) stringResource(R.string.ai_sub_vault_busy) else null,
-            onClick = { activeDialog = AiSettingsDialog.VAULT_SAVE },
-            enabled = enabled && !vaultBusy,
-        )
-
-        SettingsActionRow(
-            title = stringResource(R.string.ai_sub_vault_restore_title),
-            subtitle = stringResource(R.string.ai_sub_vault_restore_desc),
-            value = if (vaultBusy) stringResource(R.string.ai_sub_vault_busy) else null,
-            onClick = { activeDialog = AiSettingsDialog.VAULT_RESTORE },
-            enabled = enabled && !vaultBusy,
-        )
-
         val testOkFmt = stringResource(R.string.ai_sub_test_success)
         val testFailFmt = stringResource(R.string.ai_sub_test_failed)
         val testMissingMsg = stringResource(R.string.ai_sub_not_configured)
@@ -302,15 +295,18 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
                 }
                 testingConnection = true
                 scope.launch {
-                    val result = AiTranslationClient().testConnection(
-                        AiClientConfig(settings.provider, key, settings.modelId, baseUrl)
-                    )
-                    testingConnection = false
-                    val msg = result.fold(
-                        onSuccess = { String.format(testOkFmt, settings.provider.displayName) },
-                        onFailure = { String.format(testFailFmt, it.message ?: it.javaClass.simpleName) }
-                    )
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    try {
+                        val result = AiTranslationClient().testConnection(
+                            AiClientConfig(settings.provider, key, settings.modelId, baseUrl)
+                        )
+                        val msg = result.fold(
+                            onSuccess = { String.format(testOkFmt, settings.provider.displayName) },
+                            onFailure = { String.format(testFailFmt, it.message ?: it.javaClass.simpleName) }
+                        )
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    } finally {
+                        testingConnection = false
+                    }
                 }
             },
             enabled = enabled && !testingConnection,
@@ -331,44 +327,72 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
     }
 
     var testingJev by remember { mutableStateOf(false) }
+    val maskedJevKey = remember(settings.hasJevKey, settings.keyVersion) {
+        if (settings.hasJevKey) {
+            AiSubtitlePreferences.maskKey(AiSubtitlePreferences.getJevApiKey(context))
+        } else {
+            ""
+        }
+    }
     SettingsToggleRow(
-        title = "AI For You Picks (TypeSafe Jev)",
-        subtitle = "Automatically rank movies & shows inside every Collection folder for your personal taste.",
+        title = stringResource(R.string.jev_for_you_title),
+        subtitle = stringResource(R.string.jev_for_you_desc),
         checked = settings.jevRecommendationsEnabled,
         onToggle = { AiSubtitlePreferences.setJevRecommendationsEnabled(context, !settings.jevRecommendationsEnabled) },
         enabled = enabled,
     )
 
     SettingsActionRow(
-        title = "TypeSafe Jev API Key",
-        subtitle = "Saved locally and synced encrypted via your AI Vault.",
-        value = if (settings.hasJevKey) AiSubtitlePreferences.maskKey(AiSubtitlePreferences.getJevApiKey(context)) else "Not set",
+        title = stringResource(R.string.jev_apikey_title),
+        subtitle = stringResource(R.string.jev_apikey_desc),
+        value = maskedJevKey.ifBlank { stringResource(R.string.ai_sub_not_set) },
         onClick = { activeDialog = AiSettingsDialog.JEV_API_KEY },
         enabled = enabled,
     )
 
     if (settings.hasJevKey) {
+        val jevOkFmt = stringResource(R.string.jev_test_success)
+        val jevFailFmt = stringResource(R.string.jev_test_failed)
         SettingsActionRow(
-            title = "Test TypeSafe Jev Connection",
-            subtitle = "Verify your TypeSafe Jev API key (~150-300ms).",
-            value = if (testingJev) "Testing…" else null,
+            title = stringResource(R.string.jev_test_title),
+            subtitle = stringResource(R.string.jev_test_desc),
+            value = if (testingJev) stringResource(R.string.ai_sub_testing) else null,
             onClick = {
                 if (testingJev) return@SettingsActionRow
                 val key = AiSubtitlePreferences.getJevApiKey(context).orEmpty()
                 testingJev = true
                 scope.launch {
-                    val res = JevRecommendationService.testConnection(key)
-                    testingJev = false
-                    val msg = res.fold(
-                        onSuccess = { (ms, _) -> "Jev OK (${ms}ms)" },
-                        onFailure = { "Jev failed: ${it.message}" }
-                    )
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    try {
+                        val res = JevRecommendationService.testConnection(key)
+                        val msg = res.fold(
+                            onSuccess = { (ms, _) -> String.format(jevOkFmt, ms) },
+                            onFailure = { String.format(jevFailFmt, it.message ?: it.javaClass.simpleName) }
+                        )
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    } finally {
+                        testingJev = false
+                    }
                 }
             },
             enabled = enabled && !testingJev,
         )
     }
+
+    SettingsActionRow(
+        title = stringResource(R.string.ai_sub_vault_save_title),
+        subtitle = stringResource(R.string.ai_sub_vault_save_desc),
+        value = if (vaultBusy) stringResource(R.string.ai_sub_vault_busy) else null,
+        onClick = { activeDialog = AiSettingsDialog.VAULT_SAVE },
+        enabled = enabled && !vaultBusy,
+    )
+
+    SettingsActionRow(
+        title = stringResource(R.string.ai_sub_vault_restore_title),
+        subtitle = stringResource(R.string.ai_sub_vault_restore_desc),
+        value = if (vaultBusy) stringResource(R.string.ai_sub_vault_busy) else null,
+        onClick = { activeDialog = AiSettingsDialog.VAULT_RESTORE },
+        enabled = enabled && !vaultBusy,
+    )
 
     when (activeDialog) {
         AiSettingsDialog.PROVIDER -> {
@@ -384,14 +408,21 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             )
         }
         AiSettingsDialog.API_KEY -> {
+            val initialApiKey = remember(settings.provider, settings.keyVersion) {
+                AiSubtitlePreferences.getApiKey(context, settings.provider).orEmpty()
+            }
             AiTextInputDialog(
                 title = stringResource(R.string.ai_sub_apikey_title),
                 subtitle = stringResource(R.string.ai_sub_apikey_dialog_subtitle, settings.provider.displayName),
                 placeholder = stringResource(R.string.ai_sub_apikey_placeholder),
-                initialValue = AiSubtitlePreferences.getApiKey(context, settings.provider).orEmpty(),
+                initialValue = initialApiKey,
                 onSave = { value ->
-                    AiSubtitlePreferences.setApiKey(context, settings.provider, value)
-                    activeDialog = null
+                    val ok = AiSubtitlePreferences.setApiKey(context, settings.provider, value)
+                    if (!ok) {
+                        Toast.makeText(context, keySaveFailedMsg, Toast.LENGTH_LONG).show()
+                    } else {
+                        activeDialog = null
+                    }
                 },
                 onClear = {
                     AiSubtitlePreferences.setApiKey(context, settings.provider, null)
@@ -423,10 +454,10 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             val mergedModels = buildList {
                 val seen = HashSet<String>()
                 for (m in settings.liveModels + AiSubtitleModels.presetsFor(settings.provider)) {
-                    if (seen.add(m.id.lowercase())) add(m)
+                    if (seen.add(m.id.lowercase(Locale.ROOT))) add(m)
                 }
             }
-            val favLower = settings.favoriteModels.map { it.lowercase() }.toSet()
+            val favLower = settings.favoriteModels.map { it.lowercase(Locale.ROOT) }.toSet()
             val favOptions = settings.favoriteModels.map { favId ->
                 val known = mergedModels.firstOrNull { it.id.equals(favId, ignoreCase = true) }
                 val customOverride = settings.customPrices[AiSubtitlePreferences.priceKey(settings.provider, favId)]
@@ -435,7 +466,7 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
                     ?: AiSubtitleModels.pricingFor(settings.provider, favId)
                 favId to "★ ${known?.label ?: favId} (\$${inP} / \$${outP} per 1M)"
             }
-            val nonFav = mergedModels.filterNot { it.id.lowercase() in favLower }
+            val nonFav = mergedModels.filterNot { it.id.lowercase(Locale.ROOT) in favLower }
             val visible = if (modelsExpanded) nonFav else nonFav.take(4)
             val hiddenCount = (nonFav.size - visible.size).coerceAtLeast(0)
             val modelOptions = visible.map { m ->
@@ -444,7 +475,8 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
                 val outP = customOverride?.second ?: m.outputPerMillion
                 m.id to "${m.label} (\$${inP} / \$${outP} per 1M)"
             }
-            val allListed = (favOptions + modelOptions).map { it.first.lowercase() }.toSet()
+            val allKnownIds = (settings.favoriteModels + mergedModels.map { it.id })
+                .map { it.lowercase(Locale.ROOT) }.toSet()
             val options = buildList {
                 addAll(favOptions)
                 addAll(modelOptions)
@@ -456,7 +488,7 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             AiChoiceDialog(
                 title = stringResource(R.string.ai_sub_model_title),
                 options = options,
-                selectedId = if (settings.modelId.lowercase() in allListed) settings.modelId else "__custom__",
+                selectedId = if (settings.modelId.lowercase(Locale.ROOT) in allKnownIds) settings.modelId else "__custom__",
                 onSelected = { id ->
                     when (id) {
                         "__see_more__" -> modelsExpanded = true
@@ -502,19 +534,22 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             AiTextInputDialog(
                 title = stringResource(R.string.ai_sub_vault_save_title),
                 subtitle = stringResource(R.string.ai_sub_vault_pin_hint),
-                placeholder = "PIN / Passphrase",
+                placeholder = stringResource(R.string.ai_sub_vault_pin_placeholder),
                 initialValue = "",
                 onSave = { pin ->
                     activeDialog = null
                     vaultBusy = true
                     scope.launch {
-                        val res = AiSubtitleEncryptedVault.uploadVault(context, pin)
-                        vaultBusy = false
-                        val msg = res.fold(
-                            onSuccess = { String.format(savedFmt, it) },
-                            onFailure = { String.format(failedFmt, it.message ?: "") }
-                        )
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        try {
+                            val res = AiSubtitleEncryptedVault.uploadVault(context, pin)
+                            val msg = res.fold(
+                                onSuccess = { String.format(savedFmt, it) },
+                                onFailure = { String.format(failedFmt, it.message ?: "") }
+                            )
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        } finally {
+                            vaultBusy = false
+                        }
                     }
                 },
                 onClear = null,
@@ -527,19 +562,22 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             AiTextInputDialog(
                 title = stringResource(R.string.ai_sub_vault_restore_title),
                 subtitle = stringResource(R.string.ai_sub_vault_pin_hint),
-                placeholder = "PIN / Passphrase",
+                placeholder = stringResource(R.string.ai_sub_vault_pin_placeholder),
                 initialValue = "",
                 onSave = { pin ->
                     activeDialog = null
                     vaultBusy = true
                     scope.launch {
-                        val res = AiSubtitleEncryptedVault.restoreVault(context, pin)
-                        vaultBusy = false
-                        val msg = res.fold(
-                            onSuccess = { String.format(restoredFmt, it) },
-                            onFailure = { String.format(failedFmt, it.message ?: "") }
-                        )
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        try {
+                            val res = AiSubtitleEncryptedVault.restoreVault(context, pin)
+                            val msg = res.fold(
+                                onSuccess = { String.format(restoredFmt, it) },
+                                onFailure = { String.format(failedFmt, it.message ?: "") }
+                            )
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        } finally {
+                            vaultBusy = false
+                        }
                     }
                 },
                 onClear = null,
@@ -547,15 +585,22 @@ internal fun aiSubtitleSettingsItems(enabled: Boolean) {
             )
         }
         AiSettingsDialog.JEV_API_KEY -> {
+            val initialJevKey = remember(settings.keyVersion) {
+                AiSubtitlePreferences.getJevApiKey(context).orEmpty()
+            }
             AiTextInputDialog(
-                title = "TypeSafe Jev API Key",
-                subtitle = "Enter your TypeSafe API key for instant For You picks inside Collections.",
+                title = stringResource(R.string.jev_apikey_title),
+                subtitle = stringResource(R.string.jev_apikey_dialog_subtitle),
                 placeholder = "ts_...",
-                initialValue = AiSubtitlePreferences.getJevApiKey(context).orEmpty(),
+                initialValue = initialJevKey,
                 onSave = { value ->
-                    AiSubtitlePreferences.setJevApiKey(context, value)
-                    JevRecommendationService.clearCache()
-                    activeDialog = null
+                    val ok = AiSubtitlePreferences.setJevApiKey(context, value)
+                    if (!ok) {
+                        Toast.makeText(context, keySaveFailedMsg, Toast.LENGTH_LONG).show()
+                    } else {
+                        JevRecommendationService.clearCache()
+                        activeDialog = null
+                    }
                 },
                 onClear = {
                     AiSubtitlePreferences.setJevApiKey(context, null)
@@ -634,7 +679,7 @@ private fun AiChoiceDialog(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(options, key = { it.first }) { (id, label) ->
-                val selected = id == selectedId
+                val selected = id.equals(selectedId, ignoreCase = true)
                 Card(
                     onClick = { onSelected(id) },
                     modifier = Modifier.fillMaxWidth(),
@@ -673,9 +718,17 @@ private fun AiTextInputDialog(
     val inputFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { inputFocusRequester.requestFocus() }
+    }
+
     NuvioDialog(onDismiss = onDismiss, title = title, subtitle = subtitle, width = 660.dp) {
         Card(
-            onClick = { inputFocusRequester.requestFocus() },
+            onClick = {
+                runCatching { inputFocusRequester.requestFocus() }
+                keyboardController?.show()
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .onFocusChanged { isInputFocused = it.isFocused || it.hasFocus },
@@ -702,11 +755,7 @@ private fun AiTextInputDialog(
                     onValueChange = { value = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusRequester(inputFocusRequester)
-                        .onKeyEvent { event ->
-                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER &&
-                                event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN
-                        },
+                        .focusRequester(inputFocusRequester),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }),
@@ -767,6 +816,7 @@ private fun AiQrPairDialog(
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val savedToast = stringResource(R.string.ai_sub_qr_saved)
+    val saveFailedToast = stringResource(R.string.ai_sub_apikey_save_failed)
     val noIpMsg = stringResource(R.string.ai_sub_qr_no_network)
 
     LaunchedEffect(Unit) {
@@ -778,7 +828,7 @@ private fun AiQrPairDialog(
         val started = withContext(Dispatchers.IO) {
             AiConfigQrServer.startOnAvailablePort(
                 onSubmitted = { cfg ->
-                    AiSubtitlePreferences.applyRemoteConfig(
+                    val saved = AiSubtitlePreferences.applyRemoteConfig(
                         context = context,
                         provider = cfg.provider,
                         apiKey = cfg.apiKey,
@@ -788,7 +838,13 @@ private fun AiQrPairDialog(
                         targetLanguage = cfg.targetLanguage,
                     )
                     scope.launch(Dispatchers.Main) {
-                        Toast.makeText(context, savedToast, Toast.LENGTH_LONG).show()
+                        // Allow NanoHTTPD time to flush HTTP 200 HTML response to the phone before stopping.
+                        delay(350L)
+                        Toast.makeText(
+                            context,
+                            if (saved) savedToast else saveFailedToast,
+                            Toast.LENGTH_LONG
+                        ).show()
                         onPaired()
                     }
                 }
@@ -798,11 +854,20 @@ private fun AiQrPairDialog(
             errorMessage = noIpMsg
             return@LaunchedEffect
         }
-        val url = "http://$ip:${started.listeningPort}/pair/${started.token}"
-        val bitmap = withContext(Dispatchers.Default) { QrCodeGenerator.generate(url, size = 360) }
+        if (!isActive) {
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { started.stop() } }
+            return@LaunchedEffect
+        }
         server = started
-        serverUrl = url
-        qrBitmap = bitmap
+        try {
+            val url = "http://$ip:${started.listeningPort}/pair/${started.token}"
+            val bitmap = withContext(Dispatchers.Default) { QrCodeGenerator.generate(url, size = 360) }
+            serverUrl = url
+            qrBitmap = bitmap
+        } catch (e: CancellationException) {
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { started.stop() } }
+            throw e
+        }
     }
 
     DisposableEffect(Unit) {

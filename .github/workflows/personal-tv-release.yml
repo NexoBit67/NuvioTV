@@ -57,23 +57,40 @@ jobs:
           fi
 
       - name: Prepare CI signing config
+        env:
+          PERSONAL_KEYSTORE_BASE64: ${{ secrets.PERSONAL_KEYSTORE_BASE64 }}
+          PERSONAL_KEY_ALIAS: ${{ secrets.PERSONAL_KEY_ALIAS }}
+          PERSONAL_KEY_PASSWORD: ${{ secrets.PERSONAL_KEY_PASSWORD }}
+          PERSONAL_KEYSTORE_PASSWORD: ${{ secrets.PERSONAL_KEYSTORE_PASSWORD }}
         run: |
-          keytool -genkeypair \
-            -v \
-            -keystore "$RUNNER_TEMP/ci-debug.jks" \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -dname "CN=Android Debug,O=Android,C=US" \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000
+          if [ -n "$PERSONAL_KEYSTORE_BASE64" ]; then
+            printf '%s' "$PERSONAL_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/personal-release.jks"
+            STORE_FILE="$RUNNER_TEMP/personal-release.jks"
+            KEY_ALIAS="${PERSONAL_KEY_ALIAS:-androiddebugkey}"
+            KEY_PASSWORD="${PERSONAL_KEY_PASSWORD:-android}"
+            STORE_PASSWORD="${PERSONAL_KEYSTORE_PASSWORD:-android}"
+          else
+            keytool -genkeypair \
+              -v \
+              -keystore "$RUNNER_TEMP/ci-debug.jks" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000
+            STORE_FILE="$RUNNER_TEMP/ci-debug.jks"
+            KEY_ALIAS="androiddebugkey"
+            KEY_PASSWORD="android"
+            STORE_PASSWORD="android"
+          fi
 
           {
-            echo "NUVIO_RELEASE_STORE_FILE=$RUNNER_TEMP/ci-debug.jks"
-            echo "NUVIO_RELEASE_KEY_ALIAS=androiddebugkey"
-            echo "NUVIO_RELEASE_KEY_PASSWORD=android"
-            echo "NUVIO_RELEASE_STORE_PASSWORD=android"
+            echo "NUVIO_RELEASE_STORE_FILE=$STORE_FILE"
+            echo "NUVIO_RELEASE_KEY_ALIAS=$KEY_ALIAS"
+            echo "NUVIO_RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "NUVIO_RELEASE_STORE_PASSWORD=$STORE_PASSWORD"
           } >> "$GITHUB_ENV"
 
       - name: Fetch Usenet Android prebuilts

@@ -3700,10 +3700,23 @@
     <string name="ai_sub_status_error">שגיאת תרגום AI: %1$s</string>
     <string name="ai_sub_favorite_model_title">הוסף מודל זה למועדפים (★)</string>
     <string name="ai_sub_favorite_model_desc">נועץ את המודל הנבחר במועדפים כך שיישאר זמין תמיד גם כשיוצאים מודלים חדשים</string>
-    <string name="ai_sub_refresh_models_title">טען 4 מודלים הכי חדשים (Live)</string>
-    <string name="ai_sub_refresh_models_desc">שולף את 4 המודלים החדשים ביותר ישירות מה-API של הספק</string>
+    <string name="ai_sub_refresh_models_title">טען מודלים חדשים (Live)</string>
+    <string name="ai_sub_refresh_models_desc">שולף עד 40 מהמודלים החדשים ביותר ישירות מה-API של הספק</string>
     <string name="ai_sub_refreshing_models">טוען…</string>
-    <string name="ai_sub_models_live_badge">עדכני (4)</string>
+    <string name="ai_sub_models_live_badge">עדכני (%1$d)</string>
     <string name="ai_sub_refresh_models_success">נטענו %1$d המודלים החדשים ביותר</string>
     <string name="ai_sub_refresh_models_failed">טעינת המודלים נכשלה: %1$s</string>
+    <string name="ai_sub_vault_pin_placeholder">קוד / סיסמת כספת</string>
+    <string name="ai_sub_apikey_save_failed">לא ניתן לשמור את מפתח ה-API בצורה מאובטחת במכשיר זה</string>
+    <string name="ai_sub_api_key_unreadable">לא ניתן לפענח את מפתח ה-API. הזן אותו מחדש בהגדרות כתוביות ה-AI.</string>
+    <string name="jev_for_you_title">המלצות אישיות עם AI (TypeSafe Jev)</string>
+    <string name="jev_for_you_desc">מדרג אוטומטית סרטים וסדרות בכל תיקיית אוסף לפי הטעם האישי שלך.</string>
+    <string name="jev_apikey_title">מפתח API של TypeSafe Jev</string>
+    <string name="jev_apikey_desc">נשמר מקומית ומסונכרן מוצפן דרך כספת ה-AI שלך.</string>
+    <string name="jev_apikey_dialog_subtitle">הזן את מפתח ה-API של TypeSafe לקבלת המלצות אישיות מיידיות באוספים.</string>
+    <string name="jev_test_title">בדיקת חיבור TypeSafe Jev</string>
+    <string name="jev_test_desc">אמת את מפתח ה-API של TypeSafe Jev (~150–300ms).</string>
+    <string name="jev_test_success">חיבור Jev תקין (%1$dms)</string>
+    <string name="jev_test_failed">חיבור Jev נכשל: %1$s</string>
+    <string name="jev_for_you_row_title">בשבילך (AI)</string>
 </resources>

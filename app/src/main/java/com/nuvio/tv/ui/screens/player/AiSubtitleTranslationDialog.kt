@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -47,6 +48,16 @@ internal fun AiSubtitleTranslationDialog(
     var result by remember(source) { mutableStateOf<AiAnalyzeResult?>(null) }
     LaunchedEffect(source) { result = analyze(source) }
     val primaryFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+
+    LaunchedEffect(result) {
+        withFrameNanos { }
+        if (result is AiAnalyzeResult.Ready) {
+            runCatching { primaryFocus.requestFocus() }
+        } else {
+            runCatching { cancelFocus.requestFocus() }
+        }
+    }
 
     NuvioDialog(
         onDismiss = onDismiss,
@@ -73,7 +84,11 @@ internal fun AiSubtitleTranslationDialog(
                 }
                 Spacer(Modifier.width(NuvioTheme.spacing.sm))
             }
-            Button(onClick = onDismiss, colors = secondaryColors()) {
+            Button(
+                onClick = onDismiss,
+                colors = secondaryColors(),
+                modifier = Modifier.focusRequester(cancelFocus),
+            ) {
                 Text(stringResource(R.string.action_cancel))
             }
             val ready = result as? AiAnalyzeResult.Ready
@@ -85,7 +100,6 @@ internal fun AiSubtitleTranslationDialog(
                 ) {
                     Text(stringResource(R.string.ai_sub_translate_now))
                 }
-                LaunchedEffect(Unit) { runCatching { primaryFocus.requestFocus() } }
             }
         }
     }

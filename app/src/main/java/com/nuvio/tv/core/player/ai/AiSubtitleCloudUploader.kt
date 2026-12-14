@@ -8,10 +8,12 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.postgrest.Postgrest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.util.Locale
 
 @EntryPoint
 @InstallIn(SingletonComponent::class)
@@ -49,7 +51,7 @@ internal object AiSubtitleCloudUploader {
         val srt = AiBatchPlanner.buildSrt(cues, translated) { AiRtlFormatter.format(it, targetLanguage.code) }
         if (srt.isBlank()) return@withContext false
 
-        runCatching {
+        try {
             val ep = EntryPointAccessors.fromApplication(
                 context.applicationContext,
                 AiSubtitleCloudEntryPoint::class.java
@@ -67,7 +69,7 @@ internal object AiSubtitleCloudUploader {
                 put("p_content_type", normalized.contentType)
                 put("p_season", normalized.season)
                 put("p_episode", normalized.episode)
-                put("p_target_lang", targetLanguage.code.lowercase())
+                put("p_target_lang", targetLanguage.code.lowercase(Locale.ROOT))
                 put("p_source_hash", hashKey(sourceKey))
                 put("p_label", label)
                 put("p_model_id", modelId)
@@ -78,9 +80,12 @@ internal object AiSubtitleCloudUploader {
             }
             ep.postgrest().rpc("upsert_ai_cloud_subtitle", params)
             true
-        }.onFailure { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
             Log.w(TAG, "Cloud subtitle upload skipped: ${err.message}")
-        }.getOrDefault(false)
+            false
+        }
     }
 
     private data class NormalizedTarget(
@@ -99,7 +104,7 @@ internal object AiSubtitleCloudUploader {
         var id = rawId.trim()
         var s = (season ?: 0).coerceAtLeast(0)
         var e = (episode ?: 0).coerceAtLeast(0)
-        var type = contentType?.trim()?.lowercase().orEmpty()
+        var type = contentType?.trim()?.lowercase(Locale.ROOT).orEmpty()
 
         val match = EPISODE_ID_REGEX.matchEntire(id)
         if (match != null) {
@@ -113,12 +118,12 @@ internal object AiSubtitleCloudUploader {
 
         type = when {
             type in setOf("series", "tv", "show", "episode") -> "series"
-            s > 0 && e > 0 -> "series"
+            e > 0 -> "series"
             else -> "movie"
         }
 
         return NormalizedTarget(
-            mediaId = id.lowercase(),
+            mediaId = id.lowercase(Locale.ROOT),
             contentType = type,
             season = if (type == "series") s else 0,
             episode = if (type == "series") e else 0,

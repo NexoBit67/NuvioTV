@@ -36,7 +36,7 @@ internal fun PlayerRuntimeController.releasePlayer(
                     )
                 )
             )
-        } else if (currentAddon != null) {
+        } else if (currentAddon != null && !AiSubtitleSession.isTranslatedSubtitle(currentAddon)) {
             persistedTrackPreference = PlayerRuntimeController.TrackPreference(
                 subtitle = PlayerRuntimeController.RememberedSubtitleSelection.Addon(
                     id = currentAddon.id,
@@ -85,6 +85,7 @@ internal fun PlayerRuntimeController.releasePlayer(
     subtitleAutoSyncLoadJob?.cancel()
     cancelAutomaticSubtitleSync() // AutoSync hook
     com.nuvio.tv.ui.screens.player.audiosync.AudioSyncFallback.release(this)
+    AiSubtitleSession.stop()
     stopSidecarAddonSubtitle(clearView = true)
     subtitleTimingRefreshJob?.cancel()
     subtitleTimingRefreshJob = null

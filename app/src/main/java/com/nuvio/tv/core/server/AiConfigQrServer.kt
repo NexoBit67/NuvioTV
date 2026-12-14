@@ -5,6 +5,8 @@ import com.nuvio.tv.core.player.ai.AiSubtitleModels
 import com.nuvio.tv.core.player.ai.AiTranslationMode
 import fi.iki.elonen.NanoHTTPD
 import java.security.SecureRandom
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Values submitted from the phone setup page. */
 data class AiRemoteConfig(
@@ -27,10 +29,10 @@ class AiConfigQrServer private constructor(
     private val onSubmitted: (AiRemoteConfig) -> Unit,
 ) : NanoHTTPD(port) {
     private val createdAt = System.currentTimeMillis()
-    @Volatile var consumed = false
-        private set
+    private val consumedFlag = AtomicBoolean(false)
+    val consumed: Boolean get() = consumedFlag.get()
 
-    private fun expired() = consumed || System.currentTimeMillis() - createdAt > ttlMs
+    private fun expired() = consumedFlag.get() || System.currentTimeMillis() - createdAt > ttlMs
 
     override fun serve(session: IHTTPSession): Response {
         val path = "/pair/$token"
@@ -58,11 +60,15 @@ class AiConfigQrServer private constructor(
             provider = provider,
             apiKey = apiKey,
             modelId = params["customModel"]?.takeIf { it.isNotBlank() } ?: params["model"]?.takeIf { it.isNotBlank() },
-            customBaseUrl = params["baseUrl"]?.takeIf { it.startsWith("http") },
+            customBaseUrl = params["baseUrl"]?.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            },
             mode = params["mode"]?.let { AiTranslationMode.fromId(it) },
             targetLanguage = params["target"]?.takeIf { it.isNotBlank() },
         )
-        consumed = true
+        if (!consumedFlag.compareAndSet(false, true)) {
+            return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
+        }
         onSubmitted(config)
         return html(Response.Status.OK, AiConfigWebPage.result(true))
     }
@@ -77,7 +83,7 @@ class AiConfigQrServer private constructor(
         fun newToken(): String {
             val bytes = ByteArray(16)
             SecureRandom().nextBytes(bytes)
-            return bytes.joinToString("") { "%02x".format(it) }
+            return bytes.joinToString("") { String.format(Locale.US, "%02x", it) }
         }
 
         fun startOnAvailablePort(
@@ -89,7 +95,9 @@ class AiConfigQrServer private constructor(
             val token = newToken()
             for (port in startPort until startPort + maxAttempts) {
                 val server = AiConfigQrServer(port, token, ttlMs, onSubmitted)
-                if (runCatching { server.start(SOCKET_READ_TIMEOUT, false) }.isSuccess) return server
+                val started = runCatching { server.start(SOCKET_READ_TIMEOUT, true) }
+                if (started.isSuccess) return server
+                runCatching { server.stop() }
             }
             return null
         }
