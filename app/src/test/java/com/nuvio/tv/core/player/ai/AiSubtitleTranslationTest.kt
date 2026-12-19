@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.player.ai
 
 import com.nuvio.tv.core.server.AiConfigQrServer
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -70,6 +71,84 @@ class AiSubtitleTranslationTest {
         )
         assertTrue(windowedBatches.all { b -> b.indices.all { cues[it].startMs <= 260_000L } })
         assertFalse(windowedBatches.any { b -> b.indices.any { it < 39 } })
+    }
+
+    @Test
+    fun parallelGroups_prioritizePlaybackAndDoNotRepeatTheStartupBatch() = runTest {
+        val cues = List(500) { AiSourceCue(it * 2000L, it * 2000L + 1800, "Line $it") }
+        val committed = mutableListOf<Int>()
+        val sizes = mutableListOf<Int>()
+        var active = 0
+        var peak = 0
+        while (committed.size < cues.size) {
+            val batches = AiBatchPlanner.plan(cues, { it in committed }, 0, AiTranslationMode.FULL)
+            assertTrue(batches.isNotEmpty())
+            AiBatchPlanner.translateNextGroup(
+                batches, concurrency = 10,
+                translate = { batch ->
+                    active++
+                    peak = maxOf(peak, active)
+                    delay(1000L - batch.indices.first()) // Later chunks finish earlier.
+                    active--
+                    batch.indices.map { "Translation $it" }
+                },
+                commit = { batch, lines ->
+                    assertEquals(batch.indices.map { "Translation $it" }, lines)
+                    sizes += batch.indices.size
+                    committed += batch.indices
+                }
+            )
+        }
+        assertEquals(4, peak)
+        assertEquals(cues.indices.toList(), committed)
+        assertEquals(AiBatchPlanner.FIRST_BATCH_SIZE, sizes.first())
+        assertTrue(sizes.drop(1).dropLast(1).all { it == AiBatchPlanner.BATCH_SIZE })
+        assertEquals(12, sizes.size)
+    }
+
+    @Test
+    fun failedGroup_preservesSuccessfulTranslationsAndSkipsThemOnRetry() = runTest {
+        val cues = List(90) { AiSourceCue(it * 1000L, it * 1000L + 900, "Line $it") }
+        val done = mutableSetOf<Int>()
+        fun plan() = AiBatchPlanner.plan(cues, { it in done }, 0, AiTranslationMode.FULL)
+        val first = plan().first()
+        val error = runCatching {
+            AiBatchPlanner.translateNextGroup(
+                plan(), concurrency = 4,
+                translate = { batch ->
+                    if (batch == first) throw AiTranslationException("Rate limited", 429)
+                    batch.indices.map { "Translation $it" }
+                },
+                commit = { batch, _ -> done.addAll(batch.indices) }
+            )
+        }.exceptionOrNull()
+        assertEquals(429, (error as AiTranslationException).httpCode)
+        assertEquals(listOf(first), plan())
+    }
+
+    @Test
+    fun incompleteReplies_areNotPaddedWithSourceDialogue() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            repeat(3) {
+                server.enqueue(MockResponse().setBody(
+                    """{"choices":[{"message":{"content":"[\"Only one\"]"}}]}"""
+                ))
+            }
+            val request = AiTranslationRequest(
+                listOf("A", "B"), listOf("Before"), AiSubtitleModels.resolveTargetLanguage("he", null),
+                "en", null, listOf("After")
+            )
+            val config = AiClientConfig(AiProvider.OPENAI, "test", "test", server.url("/v1").toString())
+            val error = runCatching { AiTranslationClient().translate(config, request) }.exceptionOrNull()
+            assertTrue(error is AiTranslationException)
+            assertEquals(3, server.requestCount)
+            val body = server.takeRequest().body.readUtf8()
+            assertTrue(body.contains("Before") && body.contains("After"))
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test

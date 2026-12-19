@@ -249,7 +249,7 @@ object AiSubtitleModels {
 object AiCostEstimator {
     const val PROMPT_OVERHEAD_TOKENS_PER_BATCH = 260
     const val TOKENS_PER_CUE_OVERHEAD = 9
-    const val DEFAULT_BATCH_SIZE = 42
+    const val DEFAULT_BATCH_SIZE = AiBatchPlanner.BATCH_SIZE
 
     fun estimateTokens(text: String): Int = ceil(text.length / 3.6).toInt().coerceAtLeast(1)
 
@@ -269,9 +269,9 @@ object AiCostEstimator {
     ): Estimate {
         if (cueTexts.isEmpty()) return Estimate(0, 0, 0, 0.0)
         val textTokens = cueTexts.sumOf { estimateTokens(it) + TOKENS_PER_CUE_OVERHEAD }
-        val batches = ceil(cueTexts.size / batchSize.toDouble()).toInt()
-        // Context lines (3 per batch) are re-sent as input.
-        val contextTokens = batches * 3 * 14
+        val remaining = (cueTexts.size - AiBatchPlanner.FIRST_BATCH_SIZE).coerceAtLeast(0)
+        val batches = 1 + ceil(remaining / batchSize.toDouble()).toInt()
+        val contextTokens = batches * AiBatchPlanner.CONTEXT_LINES * 2 * 14
         val input = textTokens + contextTokens + batches * PROMPT_OVERHEAD_TOKENS_PER_BATCH
         // Non-Latin scripts tokenize less efficiently.
         val outputFactor = when (AiSubtitleModels.normalizeLanguageCode(targetLanguageCode)) {

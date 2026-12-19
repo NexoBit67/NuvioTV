@@ -17,6 +17,7 @@ import com.nuvio.tv.core.player.ai.AiSubtitleModels
 import com.nuvio.tv.core.player.ai.AiSubtitlePreferences
 import com.nuvio.tv.core.player.ai.AiTargetLanguage
 import com.nuvio.tv.core.player.ai.AiTranslationClient
+import com.nuvio.tv.core.player.ai.AiTranslationException
 import com.nuvio.tv.core.player.ai.AiTranslationMode
 import com.nuvio.tv.core.player.ai.AiTranslationRequest
 import com.nuvio.tv.domain.model.Subtitle
@@ -36,7 +37,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-/** What the user long-pressed in the subtitle picker. */
+/** Subtitle highlighted when the user chose AI Translate. */
 internal sealed class AiSubtitleSource {
     data class Addon(val subtitle: Subtitle) : AiSubtitleSource()
     data class Internal(val track: TrackInfo) : AiSubtitleSource()
@@ -362,6 +363,7 @@ internal fun PlayerRuntimeController.startAiSubtitleTranslation(plan: AiTranslat
             if (translated.isNotEmpty() && stillSelected()) publish(force = true)
 
             var consecutiveErrors = 0
+            var concurrency = AiBatchPlanner.MAX_CONCURRENCY
             while (isActive && stillSelected()) {
                 if (plan.isLiveEmbedded) {
                     val fresh = loadEmbeddedCues((plan.source as AiSubtitleSource.Internal).track)
@@ -391,27 +393,46 @@ internal fun PlayerRuntimeController.startAiSubtitleTranslation(plan: AiTranslat
                 }
                 publishStatus(running = true)
                 try {
-                    val lines = nextBatch!!.indices.map { cues[it].text }
-                    val contextLines = nextBatch.contextIndices.map { cues[it].text }
-                    val result = aiClient.translate(
-                        config,
-                        AiTranslationRequest(lines, contextLines, plan.target, plan.source.languageHint, titleHint)
+                    val snapshot = cues
+                    AiBatchPlanner.translateNextGroup(
+                        batches = batches,
+                        concurrency = concurrency,
+                        translate = { batch ->
+                            val after = batch.indices.last() + 1
+                            val following = snapshot.subList(after, minOf(snapshot.size, after + AiBatchPlanner.CONTEXT_LINES))
+                            aiClient.translate(
+                                config,
+                                AiTranslationRequest(
+                                    lines = batch.indices.map { snapshot[it].text },
+                                    contextLines = batch.contextIndices.map { snapshot[it].text },
+                                    targetLanguage = plan.target,
+                                    sourceLanguageHint = plan.source.languageHint,
+                                    titleHint = titleHint,
+                                    followingContext = following.map { it.text },
+                                )
+                            )
+                        },
+                        commit = { batch, lines ->
+                            if (!stillSelected()) throw CancellationException("Subtitle changed")
+                            batch.indices.forEachIndexed { i, cueIndex ->
+                                translated[snapshot[cueIndex].key] = lines[i].trim()
+                            }
+                            publish(force = false)
+                            publishStatus(running = true)
+                            withContext(Dispatchers.IO) {
+                                runCatching { cache.save(plan.cacheKey, plan.target.code, plan.modelId, translated) }
+                            }
+                        },
                     )
-                    nextBatch.indices.forEachIndexed { i, cueIndex ->
-                        val text = result.getOrNull(i)?.trim().orEmpty()
-                        translated[cues[cueIndex].key] = text.ifBlank { cues[cueIndex].text }
-                    }
                     consecutiveErrors = 0
-                    withContext(Dispatchers.IO) {
-                        runCatching { cache.save(plan.cacheKey, plan.target.code, plan.modelId, translated) }
-                    }
-                    if (!stillSelected()) break
-                    publish(force = false)
-                    publishStatus(running = true)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    consecutiveErrors++
+                    // Back off to one request after a failed group, including provider rate limits.
+                    concurrency = 1
+                    val code = (e as? AiTranslationException)?.httpCode
+                    val permanent = code != null && code in 400..499 && code != 408 && code != 429
+                    consecutiveErrors = if (permanent) MAX_CONSECUTIVE_ERRORS else consecutiveErrors + 1
                     Log.w(AI_TAG, "AI translation batch failed: ${e.message}")
                     publishStatus(running = consecutiveErrors < MAX_CONSECUTIVE_ERRORS, error = e.message)
                     if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) break
@@ -434,8 +455,8 @@ private suspend fun PlayerRuntimeController.applyAiTranslatedSubtitle(
     firstTime: Boolean,
 ): Boolean {
     if (isUsingMpvEngine()) {
-        val srt = AiBatchPlanner.buildSrt(cues, translated) { AiRtlFormatter.format(it, targetCode) }
         val path = withContext(Dispatchers.IO) {
+            val srt = AiBatchPlanner.buildSrt(cues, translated) { AiRtlFormatter.format(it, targetCode) }
             val dir = File(context.cacheDir, "subtitles").also { it.mkdirs() }
             AiSubtitleSession.mpvTempDir = dir
             val fileName = "ai_${synthetic.id}.srt"
@@ -466,8 +487,10 @@ private suspend fun PlayerRuntimeController.applyAiTranslatedSubtitle(
         return true
     }
 
-    val srt = AiBatchPlanner.buildSrt(cues, translated)
-    val parsed = withContext(Dispatchers.Default) { parseSidecarTimedCuesRobust(srt, synthetic.url).cues }
+    val parsed = withContext(Dispatchers.Default) {
+        val srt = AiBatchPlanner.buildSrt(cues, translated)
+        parseSidecarTimedCuesRobust(srt, synthetic.url).cues
+    }
     if (parsed.isEmpty()) return false
     if (firstTime) {
         stopSidecarAddonSubtitle(clearView = true)

@@ -47,6 +47,7 @@ data class AiTranslationRequest(
     val targetLanguage: AiTargetLanguage,
     val sourceLanguageHint: String?,
     val titleHint: String?,
+    val followingContext: List<String> = emptyList(),
 )
 
 /** Minimal multi-provider chat client used for subtitle translation. */
@@ -64,15 +65,9 @@ class AiTranslationClient(
             try {
                 val raw = complete(config, system, user, expectJson = true)
                 val parsed = parseTranslationArray(raw)
-                if (parsed.size == request.lines.size) return parsed
-                if (attempt == MAX_ATTEMPTS - 1) {
-                    if (parsed.size > request.lines.size) return parsed.take(request.lines.size)
-                    // Pad a short reply with originals rather than failing the whole batch.
-                    if (parsed.isNotEmpty()) {
-                        return parsed + request.lines.drop(parsed.size)
-                    }
-                }
-                lastError = AiTranslationException("Model returned ${parsed.size}/${request.lines.size} lines")
+                if (parsed.size == request.lines.size && parsed.none { it.isBlank() }) return parsed
+                // Never pad or truncate. A single missing line would shift the remaining dialogue.
+                lastError = AiTranslationException("Expected " + request.lines.size + " non-empty translations, got " + parsed.count { it.isNotBlank() })
             } catch (e: AiTranslationException) {
                 lastError = e
                 val retryable = e.httpCode == null || e.httpCode in RETRYABLE_CODES
@@ -348,7 +343,7 @@ class AiTranslationClient(
             append(request.targetLanguage.englishName)
             append(". Keep the meaning, tone, slang and names natural for viewers; keep lines short and readable. ")
             append("Preserve line breaks (\\n) inside a line. Do not merge, split, reorder or skip lines. ")
-            append("Do not translate the context lines. ")
+            append("Use the surrounding dialogue for consistent names, gender and tone. Do not translate context lines. ")
             append("Reply ONLY with a JSON array of strings, exactly one translated string per input line, in order.")
         }
 
@@ -359,6 +354,9 @@ class AiTranslationClient(
                 put("target_language", request.targetLanguage.englishName)
                 if (request.contextLines.isNotEmpty()) {
                     put("previous_context_do_not_translate", JsonArray(request.contextLines.map(::JsonPrimitive)))
+                }
+                if (request.followingContext.isNotEmpty()) {
+                    put("following_context_do_not_translate", JsonArray(request.followingContext.map(::JsonPrimitive)))
                 }
                 put("count", request.lines.size)
                 put("lines", JsonArray(request.lines.map(::JsonPrimitive)))
@@ -395,9 +393,9 @@ class AiTranslationClient(
             return array.map { item ->
                 when (item) {
                     is JsonPrimitive -> item.contentOrNull.orEmpty()
-                    is JsonObject -> (item["text"] ?: item["translation"] ?: item.values.firstOrNull())
+                    is JsonObject -> (item["text"] ?: item["translation"])
                         ?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-                    else -> item.toString()
+                    else -> ""
                 }
             }
         }

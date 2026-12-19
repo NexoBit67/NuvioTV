@@ -3632,7 +3632,8 @@
     <!-- AI Subtitle Translation -->
     <string name="ai_sub_settings_section">AI Subtitle Translation</string>
     <string name="ai_sub_enable_title">Enable AI subtitle translation</string>
-    <string name="ai_sub_enable_desc">Long-press OK on any subtitle in the player to translate with your own AI API key</string>
+    <string name="ai_sub_enable_desc">Highlight a subtitle in the player and choose AI Translate in the side panel to use your own API key.</string>
+    <string name="ai_sub_panel_action">AI Translate</string>
     <string name="ai_sub_provider_title">AI Provider</string>
     <string name="ai_sub_provider_desc">Choose which AI service to use for translation</string>
     <string name="ai_sub_qr_title">Setup from phone (QR)</string>

@@ -1,6 +1,9 @@
 package com.nuvio.tv.core.player.ai
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -99,8 +102,9 @@ class AiSubtitleCache(private val directory: File) {
 
 /** Pure batch-ordering logic shared by full and windowed modes. */
 object AiBatchPlanner {
-    const val FIRST_BATCH_SIZE = 14
-    const val BATCH_SIZE = 42
+    const val FIRST_BATCH_SIZE = 8
+    const val BATCH_SIZE = 48
+    const val MAX_CONCURRENCY = 4
     const val CONTEXT_LINES = 3
     const val LOOKBACK_MS = 2_000L
     const val WINDOW_MS = 3 * 60_000L
@@ -130,7 +134,9 @@ object AiBatchPlanner {
 
         val batches = mutableListOf<Batch>()
         var cursor = 0
-        var first = true
+        // Replanning after each group must not turn every batch into a startup batch.
+        // A seek into untranslated dialogue gets a quick start again.
+        var first = ordered.first() == startIndex
         while (cursor < ordered.size) {
             val size = if (first) FIRST_BATCH_SIZE else BATCH_SIZE
             val chunk = mutableListOf<Int>()
@@ -147,6 +153,39 @@ object AiBatchPlanner {
             first = false
         }
         return batches
+    }
+
+    /**
+     * Start a bounded group concurrently. Commit in playhead order on the caller coroutine
+     * so only one writer touches the cache and player, even if replies arrive out of order.
+     * Keep successful work if another request fails, then replan from the new playhead.
+     */
+    internal suspend fun translateNextGroup(
+        batches: List<Batch>,
+        concurrency: Int,
+        translate: suspend (Batch) -> List<String>,
+        commit: suspend (Batch, List<String>) -> Unit,
+    ) = coroutineScope {
+        val requests = batches.take(concurrency.coerceIn(1, MAX_CONCURRENCY)).map { batch ->
+            batch to async {
+                try {
+                    Result.success(translate(batch))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+        }
+        var failure: Throwable? = null
+        for ((batch, request) in requests) {
+            val result = request.await()
+            val lines = result.getOrNull()
+            if (lines != null) commit(batch, lines)
+            else if (failure == null) failure = result.exceptionOrNull()
+        }
+        failure?.let { throw it }
+        Unit
     }
 
     /** Builds an SRT document, using translated text where available. */

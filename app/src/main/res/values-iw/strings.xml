@@ -3626,7 +3626,8 @@
     <!-- AI Subtitle Translation -->
     <string name="ai_sub_settings_section">תרגום כתוביות עם AI</string>
     <string name="ai_sub_enable_title">הפעל תרגום כתוביות עם AI</string>
-    <string name="ai_sub_enable_desc">לחיצה ארוכה על OK על כל כתובית בנגן תאפשר תרגום עם מפתח ה-API האישי שלך</string>
+    <string name="ai_sub_enable_desc">סמנו כתובית בנגן ובחרו ״תרגום עם AI״ בפאנל הצדדי כדי לתרגם עם מפתח ה־API האישי שלכם.</string>
+    <string name="ai_sub_panel_action">תרגום עם AI</string>
     <string name="ai_sub_provider_title">ספק AI</string>
     <string name="ai_sub_provider_desc">בחר את שירות ה-AI לתרגום הכתוביות</string>
     <string name="ai_sub_qr_title">הגדרה מהטלפון (QR)</string>

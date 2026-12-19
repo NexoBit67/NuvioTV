@@ -1,6 +1,9 @@
 name: Personal TV Release
 
 on:
+  # Build a downloadable artifact without changing any published release.
+  push:
+    branches: ['build/tv-ai-*']
   workflow_dispatch:
     inputs:
       tag:
@@ -23,7 +26,7 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Build & Publish TV APK Release
+    name: Test and build TV APK
     runs-on: ubuntu-latest
 
     steps:
@@ -98,10 +101,11 @@ jobs:
           python3 native/usenet/scripts/fetch_prebuilts.py
           python3 native/usenet/scripts/check_prebuilts.py
 
-      - name: Build universal TV APK
-        run: ./gradlew :app:assembleFullDebug --stacktrace
+      - name: Test AI subtitles and build universal TV APK
+        run: ./gradlew :app:testFullDebugUnitTest --tests 'com.nuvio.tv.core.player.ai.AiSubtitleTranslationTest' :app:assembleFullDebug --stacktrace
 
       - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
