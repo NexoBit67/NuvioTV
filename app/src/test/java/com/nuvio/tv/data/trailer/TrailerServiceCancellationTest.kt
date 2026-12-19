@@ -50,7 +50,7 @@ class TrailerServiceCancellationTest {
     @Test
     fun `a cancelled TMDB lookup propagates instead of reporting no trailer`() = runTest {
         val harness = newService()
-        coEvery { harness.tmdbApi.getMovieVideos(any(), any(), any()) } throws
+        coEvery { harness.tmdbApi.getMovieVideos(any(), any()) } throws
             CancellationException("job cancelled")
 
         val thrown = runCatching { harness.lookup() }.exceptionOrNull()
@@ -66,12 +66,12 @@ class TrailerServiceCancellationTest {
     fun `a cancelled lookup does not hide the trailer from the next attempt`() = runTest {
         val harness = newService()
 
-        coEvery { harness.tmdbApi.getMovieVideos(any(), any(), any()) } throws
+        coEvery { harness.tmdbApi.getMovieVideos(any(), any()) } throws
             CancellationException("job cancelled")
         runCatching { harness.lookup() }
 
         // TMDB answers normally now, exactly as it would on the user's next visit.
-        coEvery { harness.tmdbApi.getMovieVideos(any(), any(), any()) } returns Response.success(
+        coEvery { harness.tmdbApi.getMovieVideos(any(), any()) } returns Response.success(
             TmdbVideosResponse(
                 id = tmdbId,
                 results = listOf(
@@ -120,9 +120,7 @@ class TrailerServiceCancellationTest {
                 TmdbSettings(language = "en", useTrailers = true)
             )
         }
-        val tmdbService = mockk<TmdbService> {
-            every { apiKey() } returns "tmdb-key"
-        }
+        val tmdbService = mockk<TmdbService>()
         return Harness(
             target = TrailerService(
                 trailerApi = trailerApi,

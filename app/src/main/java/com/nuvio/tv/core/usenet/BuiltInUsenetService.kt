@@ -1,7 +1,6 @@
 package com.nuvio.tv.core.usenet
 
 import android.content.Context
-import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.R
 import com.nuvio.tv.core.debrid.DebridStreamFormatter
 import com.nuvio.tv.core.network.NetworkResult
@@ -418,7 +417,7 @@ class BuiltInUsenetService @Inject constructor(
                 val id = try { request.tmdbId ?: tmdb.ensureTmdbId(lookupId, type) }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { return@async null }
-                val details = try { id?.toIntOrNull()?.let { tmdbApi.getTvDetails(it, BuildConfig.TMDB_API_KEY).body() } }
+                val details = try { id?.toIntOrNull()?.let { tmdbApi.getTvDetails(it).body() } }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { null }
                 SeriesLookup(id, details)
@@ -684,7 +683,7 @@ class BuiltInUsenetService @Inject constructor(
      */
     private suspend fun namesakes(title: String, id: Int?, season: Int?, episode: Int?): Namesakes? = coroutineScope {
         val found = try {
-            tmdbApi.searchTv(BuildConfig.TMDB_API_KEY, title).body()?.results?.filter {
+            tmdbApi.searchTv(title).body()?.results?.filter {
                 it.id != id && (NewznabProtocol.sameName(it.name, title) || NewznabProtocol.sameName(it.originalName, title))
             }
         } catch (e: CancellationException) { throw e }
@@ -702,7 +701,7 @@ class BuiltInUsenetService @Inject constructor(
 
     /** Episode [season]x[episode] of series [id]; null when it has none or TMDB did not answer. */
     private suspend fun episodeFacts(id: Int, season: Int, episode: Int): UsenetEpisodeFacts? = try {
-        tmdbApi.getTvSeasonDetails(id, season, BuildConfig.TMDB_API_KEY).body()?.episodes
+        tmdbApi.getTvSeasonDetails(id, season).body()?.episodes
             ?.firstOrNull { it.episodeNumber == episode }?.let { found ->
                 val aired = found.airDate?.let { day ->
                     runCatching { LocalDate.parse(day).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrNull()
@@ -725,7 +724,7 @@ class BuiltInUsenetService @Inject constructor(
         val details = lookup?.details
         // A movie comes with its other names, which its ID results are checked against.
         val movie = if (request.series) null else try {
-            id?.toIntOrNull()?.let { tmdbApi.getMovieNames(it, BuildConfig.TMDB_API_KEY).body() }
+            id?.toIntOrNull()?.let { tmdbApi.getMovieNames(it).body() }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
         val title = movie?.title ?: details?.title ?: details?.name
@@ -734,7 +733,7 @@ class BuiltInUsenetService @Inject constructor(
             namesakes(title, id?.toIntOrNull(), request.season, request.episode)
         }
         val tvdb = if (!request.series) null else try {
-            id?.toIntOrNull()?.let { tmdbApi.getTvExternalIds(it, BuildConfig.TMDB_API_KEY).body()?.tvdbId?.toString() }
+            id?.toIntOrNull()?.let { tmdbApi.getTvExternalIds(it).body()?.tvdbId?.toString() }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
         val original = (movie?.originalTitle ?: details?.originalTitle ?: details?.originalName)

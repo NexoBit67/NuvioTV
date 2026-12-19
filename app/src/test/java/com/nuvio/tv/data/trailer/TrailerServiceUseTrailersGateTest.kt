@@ -58,8 +58,8 @@ class TrailerServiceUseTrailersGateTest {
 
         assertNull("Trailer lookup must return null when useTrailers is disabled", result)
         // No TMDB calls of any kind should fire when the user has opted out.
-        coVerify(exactly = 0) { tmdbApi.getMovieVideos(any(), any(), any()) }
-        coVerify(exactly = 0) { tmdbApi.getTvVideos(any(), any(), any()) }
+        coVerify(exactly = 0) { tmdbApi.getMovieVideos(any(), any()) }
+        coVerify(exactly = 0) { tmdbApi.getTvVideos(any(), any()) }
         coVerify(exactly = 0) { extractor.extractPlaybackSource(any()) }
         coVerify(exactly = 0) { trailerApi.getTrailer(any(), any(), any()) }
     }
@@ -72,8 +72,8 @@ class TrailerServiceUseTrailersGateTest {
         val result = service.target.getExternalTrailerUrl(tmdbId = "12345", type = "movie")
 
         assertNull("External trailer URL must be null when useTrailers is disabled", result)
-        coVerify(exactly = 0) { tmdbApi.getMovieVideos(any(), any(), any()) }
-        coVerify(exactly = 0) { tmdbApi.getTvVideos(any(), any(), any()) }
+        coVerify(exactly = 0) { tmdbApi.getMovieVideos(any(), any()) }
+        coVerify(exactly = 0) { tmdbApi.getTvVideos(any(), any()) }
     }
 
     private data class HarnessedService(
@@ -94,9 +94,7 @@ class TrailerServiceUseTrailersGateTest {
         val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
             every { settings } returns MutableStateFlow(TmdbSettings(language = "en", useTrailers = enabled))
         }
-        val tmdbService = mockk<TmdbService> {
-            every { apiKey() } returns "tmdb-key"
-        }
+        val tmdbService = mockk<TmdbService>()
         val service = TrailerService(
             trailerApi = trailerApi,
             tmdbApi = tmdbApi,

@@ -103,11 +103,9 @@ class TrailerServiceCandidateRankingTest {
         val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
             every { settings } returns MutableStateFlow(TmdbSettings(language = "hi", useTrailers = true))
         }
-        val tmdbService = mockk<TmdbService> {
-            every { apiKey() } returns "tmdb-key"
-        }
+        val tmdbService = mockk<TmdbService>()
         coEvery {
-            tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "hi")
+            tmdbApi.getMovieVideos(movieId = 123, language = "hi")
         } returns Response.success(
             TmdbVideosResponse(
                 id = 123,
@@ -117,7 +115,7 @@ class TrailerServiceCandidateRankingTest {
             )
         )
         coEvery {
-            tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "en-US")
+            tmdbApi.getMovieVideos(movieId = 123, language = "en-US")
         } returns Response.success(
             TmdbVideosResponse(
                 id = 123,
@@ -140,7 +138,7 @@ class TrailerServiceCandidateRankingTest {
         // because the user's TMDB enrichment language is set to Hindi.
         assertEquals("https://www.youtube.com/watch?v=$FOREIGN_KEY", result)
         coVerify(exactly = 1) {
-            tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "hi")
+            tmdbApi.getMovieVideos(movieId = 123, language = "hi")
         }
     }
 
@@ -152,14 +150,12 @@ class TrailerServiceCandidateRankingTest {
         val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
             every { settings } returns MutableStateFlow(TmdbSettings(language = "hi", useTrailers = true))
         }
-        val tmdbService = mockk<TmdbService> {
-            every { apiKey() } returns "tmdb-key"
-        }
+        val tmdbService = mockk<TmdbService>()
         coEvery {
-            tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "hi")
+            tmdbApi.getMovieVideos(movieId = 123, language = "hi")
         } returns Response.success(TmdbVideosResponse(id = 123, results = emptyList()))
         coEvery {
-            tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "en-US")
+            tmdbApi.getMovieVideos(movieId = 123, language = "en-US")
         } returns Response.success(
             TmdbVideosResponse(
                 id = 123,

@@ -66,7 +66,7 @@ class TmdbCollectionSourceResolverTest {
     @Test
     fun `list source maps items and pagination`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getListDetails(44, any(), "en", 2) } returns Response.success(
+        coEvery { api.getListDetails(44, "en", 2) } returns Response.success(
             TmdbListDetailsResponse(
                 id = 44,
                 name = "A List",
@@ -113,7 +113,7 @@ class TmdbCollectionSourceResolverTest {
     @Test
     fun `list import metadata uses tmdb list name`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getListDetails(44, any(), "en", 1) } returns Response.success(
+        coEvery { api.getListDetails(44, "en", 1) } returns Response.success(
             TmdbListDetailsResponse(
                 id = 44,
                 name = "Weekend Watchlist"
@@ -129,7 +129,7 @@ class TmdbCollectionSourceResolverTest {
     @Test
     fun `collection import metadata uses name and poster cover`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getCollectionDetails(10, any(), "en") } returns Response.success(
+        coEvery { api.getCollectionDetails(10, "en") } returns Response.success(
             TmdbCollectionResponse(
                 id = 10,
                 name = "Star Wars Collection",
@@ -148,7 +148,7 @@ class TmdbCollectionSourceResolverTest {
     @Test
     fun `company import metadata uses name and logo cover`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getCompanyDetails(420, any()) } returns Response.success(
+        coEvery { api.getCompanyDetails(420) } returns Response.success(
             TmdbCompanyDetailsResponse(
                 id = 420,
                 name = "Marvel Studios",
@@ -166,7 +166,7 @@ class TmdbCollectionSourceResolverTest {
     @Test
     fun `network import metadata uses name and logo cover`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getNetworkDetails(2552, any()) } returns Response.success(
+        coEvery { api.getNetworkDetails(2552) } returns Response.success(
             TmdbNetworkDetailsResponse(
                 id = 2552,
                 name = "Apple TV+",
@@ -195,18 +195,18 @@ class TmdbCollectionSourceResolverTest {
         var capturedWithoutWatchProviders: String? = null
         coEvery {
             api.discoverMovies(
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()
             )
         } answers {
-            capturedCompanies = arg(4)
-            capturedGenres = arg(7)
-            capturedDateGte = arg(8)
-            capturedRating = arg(9)
-            capturedKeywords = arg(13)
-            capturedWithoutCompanies = arg(18)
-            capturedWithoutGenres = arg(19)
-            capturedWithoutKeywords = arg(20)
-            capturedWithoutWatchProviders = arg(21)
+            capturedCompanies = arg(3)
+            capturedGenres = arg(6)
+            capturedDateGte = arg(7)
+            capturedRating = arg(8)
+            capturedKeywords = arg(12)
+            capturedWithoutCompanies = arg(17)
+            capturedWithoutGenres = arg(18)
+            capturedWithoutKeywords = arg(19)
+            capturedWithoutWatchProviders = arg(20)
             Response.success(
                 TmdbDiscoverResponse(
                     page = 1,

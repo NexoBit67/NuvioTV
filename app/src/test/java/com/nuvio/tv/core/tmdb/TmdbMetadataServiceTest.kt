@@ -53,7 +53,7 @@ class TmdbMetadataServiceTest {
     @Test
     fun `fetchEnrichment maps tmdb ids onto production and network companies`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getMovieDetails(any(), any(), any()) } returns Response.success(
+        coEvery { api.getMovieDetails(any(), any()) } returns Response.success(
             TmdbDetailsResponse(
                 id = 10,
                 productionCompanies = listOf(
@@ -64,10 +64,10 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getMovieCredits(any(), any(), any()) } returns Response.success(TmdbCreditsResponse())
-        coEvery { api.getMovieImages(any(), any(), any()) } returns Response.success(TmdbImagesResponse())
-        coEvery { api.getMovieReleaseDates(any(), any()) } returns Response.success(TmdbMovieReleaseDatesResponse())
-        coEvery { api.getMovieVideos(any(), any(), any()) } returns Response.success(TmdbVideosResponse(id = 10))
+        coEvery { api.getMovieCredits(any(), any()) } returns Response.success(TmdbCreditsResponse())
+        coEvery { api.getMovieImages(any(), any()) } returns Response.success(TmdbImagesResponse())
+        coEvery { api.getMovieReleaseDates(any()) } returns Response.success(TmdbMovieReleaseDatesResponse())
+        coEvery { api.getMovieVideos(any(), any()) } returns Response.success(TmdbVideosResponse(id = 10))
 
         val service = TmdbMetadataService(api)
 
@@ -85,7 +85,7 @@ class TmdbMetadataServiceTest {
     @Test
     fun `fetchEnrichment formats ongoing tv release range`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getTvDetails(any(), any(), any()) } returns Response.success(
+        coEvery { api.getTvDetails(any(), any()) } returns Response.success(
             TmdbDetailsResponse(
                 id = 20,
                 name = "Ongoing Show",
@@ -94,10 +94,10 @@ class TmdbMetadataServiceTest {
                 status = "Returning Series"
             )
         )
-        coEvery { api.getTvAggregateCredits(any(), any(), any()) } returns Response.success(TmdbAggregateCreditsResponse())
-        coEvery { api.getTvImages(any(), any(), any()) } returns Response.success(TmdbImagesResponse())
-        coEvery { api.getTvContentRatings(any(), any()) } returns Response.success(TmdbTvContentRatingsResponse())
-        coEvery { api.getTvVideos(any(), any(), any()) } returns Response.success(TmdbVideosResponse(id = 20))
+        coEvery { api.getTvAggregateCredits(any(), any()) } returns Response.success(TmdbAggregateCreditsResponse())
+        coEvery { api.getTvImages(any(), any()) } returns Response.success(TmdbImagesResponse())
+        coEvery { api.getTvContentRatings(any()) } returns Response.success(TmdbTvContentRatingsResponse())
+        coEvery { api.getTvVideos(any(), any()) } returns Response.success(TmdbVideosResponse(id = 20))
 
         val service = TmdbMetadataService(api)
 
@@ -113,7 +113,7 @@ class TmdbMetadataServiceTest {
     @Test
     fun `fetchEnrichment formats ended tv release range`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getTvDetails(any(), any(), any()) } returns Response.success(
+        coEvery { api.getTvDetails(any(), any()) } returns Response.success(
             TmdbDetailsResponse(
                 id = 21,
                 name = "Ended Show",
@@ -122,10 +122,10 @@ class TmdbMetadataServiceTest {
                 status = "Ended"
             )
         )
-        coEvery { api.getTvAggregateCredits(any(), any(), any()) } returns Response.success(TmdbAggregateCreditsResponse())
-        coEvery { api.getTvImages(any(), any(), any()) } returns Response.success(TmdbImagesResponse())
-        coEvery { api.getTvContentRatings(any(), any()) } returns Response.success(TmdbTvContentRatingsResponse())
-        coEvery { api.getTvVideos(any(), any(), any()) } returns Response.success(TmdbVideosResponse(id = 21))
+        coEvery { api.getTvAggregateCredits(any(), any()) } returns Response.success(TmdbAggregateCreditsResponse())
+        coEvery { api.getTvImages(any(), any()) } returns Response.success(TmdbImagesResponse())
+        coEvery { api.getTvContentRatings(any()) } returns Response.success(TmdbTvContentRatingsResponse())
+        coEvery { api.getTvVideos(any(), any()) } returns Response.success(TmdbVideosResponse(id = 21))
 
         val service = TmdbMetadataService(api)
 
@@ -147,24 +147,24 @@ class TmdbMetadataServiceTest {
         var imagesCalls = 0
         var releaseCalls = 0
 
-        coEvery { api.getMovieDetails(any(), any(), any()) } coAnswers {
+        coEvery { api.getMovieDetails(any(), any()) } coAnswers {
             detailsCalls += 1
             gate.await()
             Response.success(TmdbDetailsResponse(id = 10, title = "Movie", overview = "Synopsis"))
         }
-        coEvery { api.getMovieCredits(any(), any(), any()) } coAnswers {
+        coEvery { api.getMovieCredits(any(), any()) } coAnswers {
             creditsCalls += 1
             Response.success(TmdbCreditsResponse())
         }
-        coEvery { api.getMovieImages(any(), any(), any()) } coAnswers {
+        coEvery { api.getMovieImages(any(), any()) } coAnswers {
             imagesCalls += 1
             Response.success(TmdbImagesResponse())
         }
-        coEvery { api.getMovieReleaseDates(any(), any()) } coAnswers {
+        coEvery { api.getMovieReleaseDates(any()) } coAnswers {
             releaseCalls += 1
             Response.success(TmdbMovieReleaseDatesResponse())
         }
-        coEvery { api.getMovieVideos(any(), any(), any()) } returns Response.success(TmdbVideosResponse(id = 10))
+        coEvery { api.getMovieVideos(any(), any()) } returns Response.success(TmdbVideosResponse(id = 10))
 
         val service = TmdbMetadataService(api, StandardTestDispatcher(testScheduler))
 
@@ -193,7 +193,7 @@ class TmdbMetadataServiceTest {
         val activeRequests = AtomicInteger()
         val maximumActiveRequests = AtomicInteger()
 
-        coEvery { api.getTvSeasonDetails(any(), any(), any(), any()) } coAnswers {
+        coEvery { api.getTvSeasonDetails(any(), any(), any()) } coAnswers {
             val season = arg<Int>(1)
             val active = activeRequests.incrementAndGet()
             maximumActiveRequests.updateAndGet { current -> maxOf(current, active) }
@@ -246,7 +246,7 @@ class TmdbMetadataServiceTest {
         val movieCalls = mutableListOf<MovieDiscoverCall>()
         val tvCalls = mutableListOf<TvDiscoverCall>()
 
-        coEvery { api.getCompanyDetails(99, any()) } returns Response.success(
+        coEvery { api.getCompanyDetails(99) } returns Response.success(
             TmdbCompanyDetailsResponse(
                 id = 99,
                 name = "Acme Pictures",
@@ -254,13 +254,13 @@ class TmdbMetadataServiceTest {
             )
         )
         coEvery {
-            api.discoverMovies(any(), any(), any(), any(), any(), any(), any())
+            api.discoverMovies(any(), any(), any(), any(), any(), any())
         } answers {
             movieCalls += MovieDiscoverCall(
-                sortBy = arg(3),
-                withCompanies = arg(4),
-                releaseDateLte = arg(5),
-                voteCountGte = arg(6)
+                sortBy = arg(2),
+                withCompanies = arg(3),
+                releaseDateLte = arg(4),
+                voteCountGte = arg(5)
             )
             Response.success(
                 TmdbDiscoverResponse(
@@ -278,15 +278,15 @@ class TmdbMetadataServiceTest {
             )
         }
         coEvery {
-            api.discoverTv(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            api.discoverTv(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } answers {
             tvCalls += TvDiscoverCall(
-                sortBy = arg(3),
-                withCompanies = arg(4),
-                withNetworks = arg(5),
-                firstAirDateLte = arg(6),
-                voteCountGte = arg(7),
-                withStatus = arg(16)
+                sortBy = arg(2),
+                withCompanies = arg(3),
+                withNetworks = arg(4),
+                firstAirDateLte = arg(5),
+                voteCountGte = arg(6),
+                withStatus = arg(15)
             )
             Response.success(
                 TmdbDiscoverResponse(
@@ -342,7 +342,7 @@ class TmdbMetadataServiceTest {
         val api = mockk<TmdbApi>()
         val tvCalls = mutableListOf<TvDiscoverCall>()
 
-        coEvery { api.getNetworkDetails(77, any()) } returns Response.success(
+        coEvery { api.getNetworkDetails(77) } returns Response.success(
             TmdbNetworkDetailsResponse(
                 id = 77,
                 name = "Prime TV",
@@ -350,15 +350,15 @@ class TmdbMetadataServiceTest {
             )
         )
         coEvery {
-            api.discoverTv(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            api.discoverTv(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } answers {
             tvCalls += TvDiscoverCall(
-                sortBy = arg(3),
-                withCompanies = arg(4),
-                withNetworks = arg(5),
-                firstAirDateLte = arg(6),
-                voteCountGte = arg(7),
-                withStatus = arg(16)
+                sortBy = arg(2),
+                withCompanies = arg(3),
+                withNetworks = arg(4),
+                firstAirDateLte = arg(5),
+                voteCountGte = arg(6),
+                withStatus = arg(15)
             )
             Response.success(
                 TmdbDiscoverResponse(
@@ -376,7 +376,7 @@ class TmdbMetadataServiceTest {
             )
         }
         coEvery {
-            api.discoverMovies(any(), any(), any(), any(), any(), any(), any())
+            api.discoverMovies(any(), any(), any(), any(), any(), any())
         } throws AssertionError("movie discovery must not run for networks")
 
         val service = TmdbMetadataService(api)
@@ -403,7 +403,7 @@ class TmdbMetadataServiceTest {
     fun `network browse falls back CJK titles to English`() = runTest {
         val api = mockk<TmdbApi>()
         coEvery {
-            api.discoverTv(any(), "tr-TR", any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            api.discoverTv("tr-TR", any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns Response.success(
             TmdbDiscoverResponse(
                 results = listOf(
@@ -425,7 +425,7 @@ class TmdbMetadataServiceTest {
             )
         )
         coEvery {
-            api.discoverTv(any(), "en", any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            api.discoverTv("en", any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } returns Response.success(
             TmdbDiscoverResponse(
                 results = listOf(
@@ -562,10 +562,10 @@ class TmdbMetadataServiceTest {
     @Test
     fun `fetchEnrichment falls back Japanese movie cast names to English for Turkish locale`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getMovieDetails(100, any(), "tr-TR") } returns Response.success(
+        coEvery { api.getMovieDetails(100, "tr-TR") } returns Response.success(
             TmdbDetailsResponse(id = 100, title = "Ghost in the Shell")
         )
-        coEvery { api.getMovieCredits(100, any(), "tr-TR") } returns Response.success(
+        coEvery { api.getMovieCredits(100, "tr-TR") } returns Response.success(
             TmdbCreditsResponse(
                 cast = listOf(
                     TmdbCastMember(
@@ -594,7 +594,7 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getMovieCredits(100, any(), "en-US") } returns Response.success(
+        coEvery { api.getMovieCredits(100, "en-US") } returns Response.success(
             TmdbCreditsResponse(
                 cast = listOf(
                     TmdbCastMember(
@@ -623,9 +623,9 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getMovieImages(any(), any(), any()) } returns Response.success(TmdbImagesResponse())
-        coEvery { api.getMovieReleaseDates(any(), any()) } returns Response.success(TmdbMovieReleaseDatesResponse())
-        coEvery { api.getMovieVideos(any(), any(), any()) } returns Response.success(TmdbVideosResponse(id = 100))
+        coEvery { api.getMovieImages(any(), any()) } returns Response.success(TmdbImagesResponse())
+        coEvery { api.getMovieReleaseDates(any()) } returns Response.success(TmdbMovieReleaseDatesResponse())
+        coEvery { api.getMovieVideos(any(), any()) } returns Response.success(TmdbVideosResponse(id = 100))
 
         val service = TmdbMetadataService(api)
         val enrichment = service.fetchEnrichment(
@@ -645,7 +645,7 @@ class TmdbMetadataServiceTest {
     @Test
     fun `fetchEnrichment falls back CJK movie title to English`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getMovieDetails(10, any(), "tr-TR") } returns Response.success(
+        coEvery { api.getMovieDetails(10, "tr-TR") } returns Response.success(
             TmdbDetailsResponse(
                 id = 10,
                 title = "チェンソーマン総集篇 後篇",
@@ -653,7 +653,7 @@ class TmdbMetadataServiceTest {
                 originalLanguage = "ja"
             )
         )
-        coEvery { api.getMovieDetails(10, any(), "en") } returns Response.success(
+        coEvery { api.getMovieDetails(10, "en") } returns Response.success(
             TmdbDetailsResponse(
                 id = 10,
                 title = "Chainsaw Man - The Compilation Movie",
@@ -661,10 +661,10 @@ class TmdbMetadataServiceTest {
                 originalLanguage = "ja"
             )
         )
-        coEvery { api.getMovieCredits(any(), any(), any()) } returns Response.success(TmdbCreditsResponse())
-        coEvery { api.getMovieImages(any(), any(), any()) } returns Response.success(TmdbImagesResponse())
-        coEvery { api.getMovieReleaseDates(any(), any()) } returns Response.success(TmdbMovieReleaseDatesResponse())
-        coEvery { api.getMovieVideos(any(), any(), any()) } returns Response.success(TmdbVideosResponse(id = 10))
+        coEvery { api.getMovieCredits(any(), any()) } returns Response.success(TmdbCreditsResponse())
+        coEvery { api.getMovieImages(any(), any()) } returns Response.success(TmdbImagesResponse())
+        coEvery { api.getMovieReleaseDates(any()) } returns Response.success(TmdbMovieReleaseDatesResponse())
+        coEvery { api.getMovieVideos(any(), any()) } returns Response.success(TmdbVideosResponse(id = 10))
 
         val service = TmdbMetadataService(api)
         val enrichment = service.fetchEnrichment(
@@ -674,13 +674,13 @@ class TmdbMetadataServiceTest {
         )
 
         assertEquals("Chainsaw Man - The Compilation Movie", enrichment?.localizedTitle)
-        coVerify(exactly = 1) { api.getMovieDetails(10, any(), "en") }
+        coVerify(exactly = 1) { api.getMovieDetails(10, "en") }
     }
 
     @Test
     fun `fetchEnrichment keeps CJK movie title when language is Japanese`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getMovieDetails(10, any(), "ja-JP") } returns Response.success(
+        coEvery { api.getMovieDetails(10, "ja-JP") } returns Response.success(
             TmdbDetailsResponse(
                 id = 10,
                 title = "チェンソーマン総集篇 後篇",
@@ -688,10 +688,10 @@ class TmdbMetadataServiceTest {
                 originalLanguage = "ja"
             )
         )
-        coEvery { api.getMovieCredits(any(), any(), any()) } returns Response.success(TmdbCreditsResponse())
-        coEvery { api.getMovieImages(any(), any(), any()) } returns Response.success(TmdbImagesResponse())
-        coEvery { api.getMovieReleaseDates(any(), any()) } returns Response.success(TmdbMovieReleaseDatesResponse())
-        coEvery { api.getMovieVideos(any(), any(), any()) } returns Response.success(TmdbVideosResponse(id = 10))
+        coEvery { api.getMovieCredits(any(), any()) } returns Response.success(TmdbCreditsResponse())
+        coEvery { api.getMovieImages(any(), any()) } returns Response.success(TmdbImagesResponse())
+        coEvery { api.getMovieReleaseDates(any()) } returns Response.success(TmdbMovieReleaseDatesResponse())
+        coEvery { api.getMovieVideos(any(), any()) } returns Response.success(TmdbVideosResponse(id = 10))
 
         val service = TmdbMetadataService(api)
         val enrichment = service.fetchEnrichment(
@@ -701,13 +701,13 @@ class TmdbMetadataServiceTest {
         )
 
         assertEquals("チェンソーマン総集篇 後篇", enrichment?.localizedTitle)
-        coVerify(exactly = 0) { api.getMovieDetails(10, any(), "en") }
+        coVerify(exactly = 0) { api.getMovieDetails(10, "en") }
     }
 
     @Test
     fun `fetchEnrichment falls back TV aggregate credits cast and creator names to English for Polish locale`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getTvDetails(255358, any(), "pl-PL") } returns Response.success(
+        coEvery { api.getTvDetails(255358, "pl-PL") } returns Response.success(
             TmdbDetailsResponse(
                 id = 255358,
                 name = "THE GHOST IN THE SHELL",
@@ -716,7 +716,7 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getTvAggregateCredits(255358, any(), "pl-PL") } returns Response.success(
+        coEvery { api.getTvAggregateCredits(255358, "pl-PL") } returns Response.success(
             TmdbAggregateCreditsResponse(
                 cast = listOf(
                     TmdbAggregateCastMember(
@@ -728,7 +728,7 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getTvAggregateCredits(255358, any(), "en-US") } returns Response.success(
+        coEvery { api.getTvAggregateCredits(255358, "en-US") } returns Response.success(
             TmdbAggregateCreditsResponse(
                 cast = listOf(
                     TmdbAggregateCastMember(
@@ -740,7 +740,7 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getTvDetails(255358, any(), "en-US") } returns Response.success(
+        coEvery { api.getTvDetails(255358, "en-US") } returns Response.success(
             TmdbDetailsResponse(
                 id = 255358,
                 name = "THE GHOST IN THE SHELL",
@@ -749,9 +749,9 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getTvImages(any(), any(), any()) } returns Response.success(TmdbImagesResponse())
-        coEvery { api.getTvContentRatings(any(), any()) } returns Response.success(TmdbTvContentRatingsResponse())
-        coEvery { api.getTvVideos(any(), any(), any()) } returns Response.success(TmdbVideosResponse(id = 255358))
+        coEvery { api.getTvImages(any(), any()) } returns Response.success(TmdbImagesResponse())
+        coEvery { api.getTvContentRatings(any()) } returns Response.success(TmdbTvContentRatingsResponse())
+        coEvery { api.getTvVideos(any(), any()) } returns Response.success(TmdbVideosResponse(id = 255358))
 
         val service = TmdbMetadataService(api)
         val enrichment = service.fetchEnrichment(
@@ -768,7 +768,7 @@ class TmdbMetadataServiceTest {
     @Test
     fun `fetchPersonDetail falls back Japanese person name to English for Turkish locale`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getPersonDetails(500, any(), "tr-TR") } returns Response.success(
+        coEvery { api.getPersonDetails(500, "tr-TR") } returns Response.success(
             TmdbPersonResponse(
                 id = 500,
                 name = "田中敦子",
@@ -776,7 +776,7 @@ class TmdbMetadataServiceTest {
                 biography = ""
             )
         )
-        coEvery { api.getPersonDetails(500, any(), "en") } returns Response.success(
+        coEvery { api.getPersonDetails(500, "en") } returns Response.success(
             TmdbPersonResponse(
                 id = 500,
                 name = "Atsuko Tanaka",
@@ -784,7 +784,7 @@ class TmdbMetadataServiceTest {
                 biography = "Atsuko Tanaka was a Japanese voice actress."
             )
         )
-        coEvery { api.getPersonCombinedCredits(500, any(), "tr-TR") } returns Response.success(null)
+        coEvery { api.getPersonCombinedCredits(500, "tr-TR") } returns Response.success(null)
 
         val service = TmdbMetadataService(api)
         val detail = service.fetchPersonDetail(personId = 500, language = "tr-TR")
@@ -797,21 +797,21 @@ class TmdbMetadataServiceTest {
     @Test
     fun `fetchPersonDetail falls back CJK filmography titles to English`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getPersonDetails(500, any(), "pl-PL") } returns Response.success(
+        coEvery { api.getPersonDetails(500, "pl-PL") } returns Response.success(
             TmdbPersonResponse(
                 id = 500,
                 name = "Atsuko Tanaka",
                 originalName = "田中敦子"
             )
         )
-        coEvery { api.getPersonDetails(500, any(), "en") } returns Response.success(
+        coEvery { api.getPersonDetails(500, "en") } returns Response.success(
             TmdbPersonResponse(
                 id = 500,
                 name = "Atsuko Tanaka",
                 originalName = "田中敦子"
             )
         )
-        coEvery { api.getPersonCombinedCredits(500, any(), "pl-PL") } returns Response.success(
+        coEvery { api.getPersonCombinedCredits(500, "pl-PL") } returns Response.success(
             TmdbPersonCreditsResponse(
                 cast = listOf(
                     TmdbPersonCreditCast(
@@ -833,7 +833,7 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getPersonCombinedCredits(500, any(), "en") } returns Response.success(
+        coEvery { api.getPersonCombinedCredits(500, "en") } returns Response.success(
             TmdbPersonCreditsResponse(
                 cast = listOf(
                     TmdbPersonCreditCast(
@@ -858,10 +858,10 @@ class TmdbMetadataServiceTest {
     @Test
     fun `fetchPersonDetail skips talk show guest appearances but keeps hosted talk shows`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getPersonDetails(600, any(), "en") } returns Response.success(
+        coEvery { api.getPersonDetails(600, "en") } returns Response.success(
             TmdbPersonResponse(id = 600, name = "Jane Doe", knownForDepartment = "Acting")
         )
-        coEvery { api.getPersonCombinedCredits(600, any(), "en") } returns Response.success(
+        coEvery { api.getPersonCombinedCredits(600, "en") } returns Response.success(
             TmdbPersonCreditsResponse(
                 cast = listOf(
                     TmdbPersonCreditCast(
@@ -913,7 +913,7 @@ class TmdbMetadataServiceTest {
     @Test
     fun `fetchMovieCollection falls back CJK titles to English`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getCollectionDetails(10, any(), "tr-TR") } returns Response.success(
+        coEvery { api.getCollectionDetails(10, "tr-TR") } returns Response.success(
             TmdbCollectionResponse(
                 id = 10,
                 name = "チェンソーマン シリーズ",
@@ -942,7 +942,7 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getCollectionDetails(10, any(), "en") } returns Response.success(
+        coEvery { api.getCollectionDetails(10, "en") } returns Response.success(
             TmdbCollectionResponse(
                 id = 10,
                 name = "Chainsaw Man Collection",
@@ -953,7 +953,7 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getMovieImages(any(), any(), any()) } returns Response.success(TmdbImagesResponse())
+        coEvery { api.getMovieImages(any(), any()) } returns Response.success(TmdbImagesResponse())
 
         val service = TmdbMetadataService(api)
         val collection = service.fetchMovieCollection(collectionId = 10, language = "tr-TR")
@@ -962,13 +962,13 @@ class TmdbMetadataServiceTest {
         assertEquals("Movie: Reze Arc", collection.items.single { it.id == "tmdb:1" }.name)
         assertEquals("Chainsaw Man Compilation Movie 1", collection.items.single { it.id == "tmdb:2" }.name)
         assertEquals("Chainsaw Man Compilation Movie 2", collection.items.single { it.id == "tmdb:3" }.name)
-        coVerify(exactly = 1) { api.getCollectionDetails(10, any(), "en") }
+        coVerify(exactly = 1) { api.getCollectionDetails(10, "en") }
     }
 
     @Test
     fun `fetchMovieCollection keeps CJK titles when language is Japanese`() = runTest {
         val api = mockk<TmdbApi>()
-        coEvery { api.getCollectionDetails(10, any(), "ja-JP") } returns Response.success(
+        coEvery { api.getCollectionDetails(10, "ja-JP") } returns Response.success(
             TmdbCollectionResponse(
                 id = 10,
                 name = "チェンソーマン シリーズ",
@@ -982,14 +982,14 @@ class TmdbMetadataServiceTest {
                 )
             )
         )
-        coEvery { api.getMovieImages(any(), any(), any()) } returns Response.success(TmdbImagesResponse())
+        coEvery { api.getMovieImages(any(), any()) } returns Response.success(TmdbImagesResponse())
 
         val service = TmdbMetadataService(api)
         val collection = service.fetchMovieCollection(collectionId = 10, language = "ja-JP")
 
         assertEquals("チェンソーマン シリーズ", collection.name)
         assertEquals("チェンソーマン総集篇 前篇", collection.items.single().name)
-        coVerify(exactly = 0) { api.getCollectionDetails(10, any(), "en") }
+        coVerify(exactly = 0) { api.getCollectionDetails(10, "en") }
     }
 
     private data class MovieDiscoverCall(

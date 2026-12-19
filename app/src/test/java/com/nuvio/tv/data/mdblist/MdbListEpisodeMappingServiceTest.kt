@@ -52,7 +52,7 @@ class MdbListEpisodeMappingServiceTest {
         val reference = episodeReference(2, 11)
         assertSame(reference, service.toMdbListNumbering(reference, mediaIndex = null))
         assertFalse(service.cached("tt1")!!.remaps)
-        coVerify(exactly = 0) { tmdbApi.getTvSeasonDetails(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { tmdbApi.getTvSeasonDetails(any(), any(), any()) }
     }
 
     @Test
@@ -62,7 +62,7 @@ class MdbListEpisodeMappingServiceTest {
         val reference = episodeReference(2, 1)
         assertSame(reference, service.toMdbListNumbering(reference, mediaIndex = null))
         assertFalse(service.cached("tt1")!!.remaps)
-        coVerify(exactly = 0) { tmdbApi.getTvSeasonDetails(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { tmdbApi.getTvSeasonDetails(any(), any(), any()) }
     }
 
     @Test
@@ -93,11 +93,11 @@ class MdbListEpisodeMappingServiceTest {
     }
 
     private fun tmdbApi(seasons: List<Int>) = mockk<TmdbApi> {
-        coEvery { getTvDetails(1, any(), any()) } returns Response.success(
+        coEvery { getTvDetails(1, any()) } returns Response.success(
             TmdbDetailsResponse(id = 1, seasons = seasons.mapIndexed { index, count -> TmdbSeasonSummary(index + 1, count) })
         )
         seasons.forEachIndexed { index, count ->
-            coEvery { getTvSeasonDetails(1, index + 1, any(), any()) } returns Response.success(
+            coEvery { getTvSeasonDetails(1, index + 1, any()) } returns Response.success(
                 TmdbSeasonResponse(index + 1, (1..count).map { TmdbEpisode(episodeNumber = it) })
             )
         }

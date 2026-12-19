@@ -47,7 +47,7 @@ class TrailerServiceRateLimitTest {
         tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
             every { settings } returns MutableStateFlow(TmdbSettings(language = "en", useTrailers = true))
         },
-        tmdbService = mockk<TmdbService> { every { apiKey() } returns "tmdb-key" }
+        tmdbService = mockk<TmdbService>()
     )
 
     @Before
@@ -59,7 +59,7 @@ class TrailerServiceRateLimitTest {
         every { Log.e(any<String>(), any<String>(), any<Throwable>()) } returns 0
 
         coEvery { trailerApi.getTrailer(any(), any(), any()) } returns Response.success(TrailerResponse(url = null))
-        coEvery { tmdbApi.getMovieVideos(any(), any(), any()) } returns Response.success(
+        coEvery { tmdbApi.getMovieVideos(any(), any()) } returns Response.success(
             TmdbVideosResponse(id = 123, results = (0 until 8).map { trailer(it) })
         )
         every { extractor.isRateLimited() } returns false

@@ -1,7 +1,6 @@
 package com.nuvio.tv.core.tmdb
 
 import android.util.Log
-import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.data.remote.api.TmdbApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -14,7 +13,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "TmdbService"
-private val TMDB_API_KEY = BuildConfig.TMDB_API_KEY
 
 /**
  * Service to handle TMDB ID conversions and lookups.
@@ -70,7 +68,6 @@ class TmdbService @Inject constructor(
             
             val response = tmdbApi.findByExternalId(
                 externalId = imdbId,
-                apiKey = TMDB_API_KEY,
                 externalSource = "imdb_id"
             )
             
@@ -150,9 +147,9 @@ class TmdbService @Inject constructor(
             Log.d(TAG, "Looking up IMDB ID for TMDB: $tmdbId (type: $mediaType)")
             
             val response = when (normalizedType) {
-                "movie" -> tmdbApi.getMovieExternalIds(tmdbId, TMDB_API_KEY)
-                "tv", "series" -> tmdbApi.getTvExternalIds(tmdbId, TMDB_API_KEY)
-                else -> tmdbApi.getMovieExternalIds(tmdbId, TMDB_API_KEY)
+                "movie" -> tmdbApi.getMovieExternalIds(tmdbId)
+                "tv", "series" -> tmdbApi.getTvExternalIds(tmdbId)
+                else -> tmdbApi.getMovieExternalIds(tmdbId)
             }
             
             if (!response.isSuccessful) {
@@ -281,8 +278,6 @@ class TmdbService @Inject constructor(
     fun cachedTmdbId(imdbId: String): Int? =
         imdbToTmdbCache["$imdbId:movie"] ?: imdbToTmdbCache["$imdbId:tv"]
 
-    fun apiKey(): String = TMDB_API_KEY
-
     /**
      * Fetches backdrop and poster URLs from TMDB for the given IMDB ID.
      * Returns null if the IMDB ID doesn't start with "tt" or if TMDB has no data.
@@ -295,9 +290,9 @@ class TmdbService @Inject constructor(
             runCatching {
                 val isMovie = normalizeMediaType(mediaType) == "movie"
                 val response = if (isMovie)
-                    tmdbApi.getMovieDetails(tmdbId, TMDB_API_KEY)
+                    tmdbApi.getMovieDetails(tmdbId)
                 else
-                    tmdbApi.getTvDetails(tmdbId, TMDB_API_KEY)
+                    tmdbApi.getTvDetails(tmdbId)
                 val body = response.body() ?: return@runCatching null
                 TmdbImages(
                     backdropUrl = body.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },

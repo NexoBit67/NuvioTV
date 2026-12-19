@@ -41,7 +41,6 @@ class TrailerServiceYouTubeSessionCacheTest {
         val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore>()
         val tmdbService = mockk<TmdbService>()
         every { tmdbSettingsDataStore.settings } returns MutableStateFlow(TmdbSettings(language = "en"))
-        every { tmdbService.apiKey() } returns "tmdb-key"
         val service = TrailerService(trailerApi, tmdbApi, extractor, tmdbSettingsDataStore, tmdbService)
 
         val cached = TrailerPlaybackSource(
@@ -71,7 +70,6 @@ class TrailerServiceYouTubeSessionCacheTest {
         val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore>()
         val tmdbService = mockk<TmdbService>()
         every { tmdbSettingsDataStore.settings } returns MutableStateFlow(TmdbSettings(language = "en"))
-        every { tmdbService.apiKey() } returns "tmdb-key"
         val service = TrailerService(trailerApi, tmdbApi, extractor, tmdbSettingsDataStore, tmdbService)
 
         coEvery { extractor.extractPlaybackSource("https://www.youtube.com/watch?v=dQw4w9WgXcQ") } returnsMany listOf(

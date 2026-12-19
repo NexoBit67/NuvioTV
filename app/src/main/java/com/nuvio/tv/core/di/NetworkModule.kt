@@ -35,6 +35,9 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import com.nuvio.tv.domain.model.ServerConfiguration
+import io.github.jan.supabase.auth.Auth
+import com.nuvio.tv.core.tmdb.TmdbProxyInterceptor
 import okhttp3.Cache
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -313,10 +316,22 @@ object NetworkModule {
     @Provides
     @Singleton
     @Named("tmdb")
-    fun provideTmdbRetrofit(okHttpClient: OkHttpClient, moshi: Moshi): Retrofit =
+    fun provideTmdbRetrofit(
+        moshi: Moshi,
+        auth: dagger.Lazy<Auth>,
+        server: ServerConfiguration,
+    ): Retrofit =
         Retrofit.Builder()
-            .baseUrl("https://api.themoviedb.org/3/")
-            .client(okHttpClient)
+            // Retrofit only builds the relative paths. The interceptor owns the HTTPS destination.
+            .baseUrl("https://tmdb.invalid/")
+            .client(
+                OkHttpClient.Builder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .readTimeout(25, TimeUnit.SECONDS)
+                    .addInterceptor(TmdbProxyInterceptor(server) { auth.get().currentAccessTokenOrNull() })
+                    .build()
+            )
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
 
